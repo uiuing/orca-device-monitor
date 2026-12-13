@@ -1,0 +1,82 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "device-monitor",
+  "name": "Vitals",
+  "version": "0.1.0",
+  "description": "Live CPU, memory, temperature, disk, GPU, battery and network for this machine and every SSH, WSL and paired host Orca reaches, power-aware, in the sidebar and the status bar.",
+  "author": { "name": "uiuing", "url": "https://github.com/uiuing" },
+  "repository": "https://github.com/uiuing/orca-device-monitor",
+  "homepage": "https://github.com/uiuing/orca-device-monitor",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Vitals card for GPU Node in light, in front of the dark panel with Ubuntu Server and the status bar item GPU Node: CPU 31% · Mem 58%."
+  },
+  "screenshots": [
+    {
+      "path": "assets/shot-1-overview-light.png",
+      "alt": "Light overview of GPU Node, Mac Studio and Ubuntu Server with trend lines, temperatures, disk capacity and SSH latency.",
+      "caption": "Compare local and remote workloads and see how much space is left on each drive."
+    },
+    {
+      "path": "assets/shot-2-overview-dark.png",
+      "alt": "Dark overview of three devices with a close-up of the Orca status bar showing GPU Node at 46% CPU and 62% memory.",
+      "caption": "Keep CPU and memory in sight as the status bar follows the active device."
+    },
+    {
+      "path": "assets/shot-3-detail-diagnostics.png",
+      "alt": "Ubuntu Server resource history, load, swap and disk usage next to the Processes table sorted by CPU, with Disk, Cores and Sensors controls.",
+      "caption": "Find the busiest processes and check their memory use against the server’s current load."
+    },
+    {
+      "path": "assets/shot-4-themes-settings.png",
+      "alt": "Mac Studio metrics in Default Light, Default Dark, Tokyo Night and Solarized next to the status bar settings and GPU Node preview.",
+      "caption": "See how charts adapt to your theme and preview the fields you choose for the status bar."
+    }
+  ],
+  "engines": { "orca": ">=1.4.300" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker/index.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "panels": [
+      { "id": "device-monitor", "title": "Vitals", "icon": "gauge", "entry": "dist/panel.html", "ui": "html", "whenHidden": "close" }
+    ],
+    "commands": [
+      { "id": "devmon.statusBarClick", "title": "Vitals: Status bar action" },
+      { "id": "devmon.refresh", "title": "Vitals: Refresh all devices" }
+    ],
+    "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
+    "settings": [
+      {
+        "key": "powerProfile",
+        "title": "Refresh cadence",
+        "description": "Standard (15 s, adapts to battery and panel state), Eco (60 s), or Live (5 s, auto-reverts to Standard after 5 min).",
+        "type": "string",
+        "default": "smart",
+        "enum": ["smart", "eco", "realtime"],
+        "enumLabels": ["Standard 15s", "Eco 60s", "Live 5s"]
+      },
+      {
+        "key": "statusBarEnabled",
+        "title": "Show in status bar",
+        "description": "Show the tracked device's vitals in Orca's status bar.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "statusBarItems": [
+      { "id": "devmon-summary", "text": "Vitals", "icon": "activity", "tone": "neutral", "tooltip": "Vitals", "alignment": "right", "command": "devmon.statusBarClick" }
+    ]
+  }
+}

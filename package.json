@@ -1,0 +1,35 @@
+{
+  "name": "orca-device-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Orca plugin: a low-power cockpit for the machines your agents run on — CPU, memory, temperature, disk, GPU, battery and network in the sidebar and status bar.",
+  "license": "MIT",
+  "author": "uiuing",
+  "homepage": "https://github.com/uiuing/orca-device-monitor#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uiuing/orca-device-monitor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/uiuing/orca-device-monitor/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build-panel.mjs",
+    "check:build": "node scripts/build-panel.mjs --check",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "orca plugin test .",
+    "test:node": "node --test \"test/**/*.test.ts\"",
+    "validate": "orca plugin validate .",
+    "inspect": "orca plugin inspect .",
+    "smoke": "node test/smoke/local-smoke.ts",
+    "e2e": "node test/e2e/panel-e2e.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
+  }
+}
