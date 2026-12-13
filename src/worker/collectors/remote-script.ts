@@ -39,7 +39,7 @@ import {
 } from '../parsers/linux.ts'
 import {
   chipLabel,
-  isMacSystemVolume,
+  isMacUserVolume,
   isPhysicalMacNic,
   MACOS_IOHID_JXA,
   MACOS_IOHID_PY,
@@ -48,6 +48,7 @@ import {
   parseMacIohid,
   parseMacLoad,
   parseMacmon,
+  parseMacMounts,
   parseNetstatIb,
   parseOsxCpuTemp,
   parsePmsetBatt,
@@ -177,6 +178,7 @@ s sysctl; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string vm.loadavg kern.boo
 s vmstat; vm_stat 2>/dev/null
 s swap; sysctl vm.swapusage 2>/dev/null
 s pscpu; ps -A -o %cpu= 2>/dev/null | awk '{s+=$1} END {print s+0}'
+s mounts; /sbin/mount 2>/dev/null
 s df; df -kP 2>/dev/null
 s batt; pmset -g batt 2>/dev/null
 s probe
@@ -386,7 +388,8 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
   const total = Number(sc['hw.memsize']) || 0
   const mem = total ? memFromVmStat(parseVmStat(sec.get('vmstat') ?? ''), total, parseSwapUsage(sec.get('swap') ?? '')) : null
   const cpuSum = Number(sec.get('pscpu'))
-  const df = parseDfP(sec.get('df') ?? '').filter((d) => d.dev.startsWith('/dev/') && !isMacSystemVolume(d.mount) && d.sizeBytes > 0)
+  const mounts = parseMacMounts(sec.get('mounts') ?? '')
+  const df = parseDfP(sec.get('df') ?? '').filter((d) => d.dev.startsWith('/dev/') && isMacUserVolume(d.mount, mounts) && d.sizeBytes > 0)
   const dataVol = df.find((d) => d.mount === '/System/Volumes/Data')
   const rootVol = df.find((d) => d.mount === '/')
   const primary = dataVol ?? rootVol

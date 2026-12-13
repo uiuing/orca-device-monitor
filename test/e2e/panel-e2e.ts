@@ -377,7 +377,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         check(p.lang === locale, `${tag}: lang follows orca.locale (${p.lang})`)
         check(p.keyframes === 0 && p.infinite === 0 && p.pcs === 0 && p.animations === 0, `${tag}: zero keyframes / infinite / prefers-color-scheme / animations`)
         check(p.footH === 27, `${tag}: footer is 27px (${p.footH})`)
-        check(p.footText.includes('v0.1.0') && p.star, `${tag}: footer shows v0.1.0 and star`)
+        check(p.footText.includes('v0.1.1') && p.star, `${tag}: footer shows v0.1.1 and star`)
         check(!p.banned.length, `${tag}: banned wording ${p.banned.join(',')}`)
         check(p.sparks >= 2, `${tag}: dynamic tiles render sparklines`)
         check(p.yAxisClutter === 0, `${tag}: zero Y-axis numeric clutter inside sparklines`)
@@ -874,6 +874,19 @@ for (const w of [360, 1386]) {
   check(!quietDw.checked && quietDw.hasAlertsLabel && quietDw.hasAlertsDesc && !quietDw.hasAutoHint, `${w}px quiet-hot Settings: alerts switch off with accurate copy and no auto-alert hint`)
   check(quietDw.sbPrev === 'MacPro: CPU 96% · 内存 94%', `${w}px quiet-hot Settings preview strictly matches checked fields (${quietDw.sbPrev})`)
   await shot(`quiet-hot-${w}-settings`)
+  await key('Escape')
+  await sleep(120)
+}
+
+// Settings preview shows full device names up to 16 characters and shortens longer ones
+for (const [name, shown] of [['Mac Studio', 'Mac Studio'], ['Ubuntu Server', 'Ubuntu Server'], ['render-farm-worker-node1', 'render-farm-…de1']]) {
+  const named = JSON.parse(JSON.stringify(hotSnap)) as Snapshot
+  named.hosts.find((h) => h.id === 'local')!.name = name
+  await open({ locale: 'zh-CN', runtime: 'desktop', theme: 'dark', snap: named }, 360)
+  await click('.dm-top [data-act="drawer"]')
+  await sleep(220)
+  const prev = await evaluate<string>(`(document.querySelector('#dm-sbprev .pv') || {}).textContent || ''`)
+  check(prev === `${shown}: CPU 96% · 内存 94%`, `Settings preview renders ${name} as ${shown} (${prev})`)
   await key('Escape')
   await sleep(120)
 }

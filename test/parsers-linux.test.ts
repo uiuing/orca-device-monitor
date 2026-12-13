@@ -147,6 +147,26 @@ test('mounts: virtual, system, snap, loop, FUSE, bind duplicates are filtered', 
   assert.equal(filtered, 10)
 })
 
+test('mounts: read-only image filesystems and loop devices are filtered while real disks are kept', () => {
+  const { real, filtered } = realMounts(
+    parseMounts(`/dev/sda2 / ext4 rw,relatime 0 0
+/dev/sda3 /home ext4 rw,relatime 0 0
+/dev/sdb1 /data xfs rw,relatime 0 0
+/dev/sdc1 /media/dev/ExternalSSD exfat rw,nosuid 0 0
+/dev/sdd1 /srv/archive ext4 ro,relatime 0 0
+/dev/loop0 /snap/core24/1643 squashfs ro,nodev 0 0
+/dev/loop1 /mnt/image ext4 ro,relatime 0 0
+/dev/loop2p1 /media/dev/Installer hfsplus ro,nosuid 0 0
+/dev/sr0 /media/dev/UBUNTU\\04024_04 iso9660 ro,nosuid 0 0
+/dev/sr1 /media/dev/DVD udf ro,nosuid 0 0
+/dev/mapper/system /opt/system erofs ro 0 0
+/dev/mmcblk0p3 /opt/rom cramfs ro 0 0
+/dev/sde1 /opt/app squashfs ro 0 0`)
+  )
+  assert.deepEqual(real.map((m) => m.mount), ['/', '/home', '/data', '/media/dev/ExternalSSD', '/srv/archive'])
+  assert.equal(filtered, 8)
+})
+
 test('df -kP: GNU and BusyBox output, mount points with spaces', () => {
   const gnu = parseDfP(`Filesystem     1024-blocks      Used Available Capacity Mounted on
 /dev/nvme0n1p2   981876212 190537372 741396532      21% /

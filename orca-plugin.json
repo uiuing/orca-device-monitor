@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "device-monitor",
   "name": "Vitals",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Live CPU, memory, temperature, disk, GPU, battery and network for this machine and every SSH, WSL and paired host Orca reaches, power-aware, in the sidebar and the status bar.",
   "author": { "name": "uiuing", "url": "https://github.com/uiuing" },
   "repository": "https://github.com/uiuing/orca-device-monitor",

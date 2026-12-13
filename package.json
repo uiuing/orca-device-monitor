@@ -1,6 +1,6 @@
 {
   "name": "orca-device-monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Orca plugin: a low-power cockpit for the machines your agents run on — CPU, memory, temperature, disk, GPU, battery and network in the sidebar and status bar.",
   "license": "MIT",

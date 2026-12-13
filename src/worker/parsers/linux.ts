@@ -278,7 +278,8 @@ const VIRTUAL_FS = new Set([
   'tmpfs', 'devtmpfs', 'overlay', 'overlayfs', 'squashfs', 'efivarfs', 'proc', 'sysfs', 'cgroup', 'cgroup2',
   'devpts', 'mqueue', 'debugfs', 'tracefs', 'securityfs', 'pstore', 'bpf', 'autofs', 'fusectl', 'configfs',
   'hugetlbfs', 'binfmt_misc', 'nsfs', 'ramfs', 'rpc_pipefs', 'rootfs', 'selinuxfs', 'none', 'aufs', 'shm',
-  'devfs', 'nfsd', 'drvfs', '9p', 'virtiofs', 'tracefs', 'zram', 'iso9660'
+  'devfs', 'nfsd', 'drvfs', '9p', 'virtiofs', 'tracefs', 'zram',
+  'iso9660', 'udf', 'erofs', 'cramfs'
 ])
 
 const SYSTEM_MOUNT = /^\/(proc|sys|dev|run|snap|boot)(\/|$)|^\/mnt\/wslg(\/|$)|^\/usr\/lib\/wsl(\/|$)|^\/init$|^\/var\/lib\/(docker|containers|kubelet|snapd)\//
@@ -295,7 +296,7 @@ export function parseMounts(text: string): MountEntry[] {
   return out
 }
 
-/** Real partitions only: drops virtual filesystems, loop and snap images, system mounts and bind duplicates. */
+/** Real partitions only: drops virtual filesystems, read-only image formats, loop and snap images, system mounts and bind duplicates. */
 export function realMounts(mounts: MountEntry[]): { real: MountEntry[]; filtered: number } {
   const byDev = new Map<string, MountEntry>()
   let filtered = 0

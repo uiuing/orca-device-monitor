@@ -1,9 +1,9 @@
 // This machine on macOS (Apple Silicon or Intel, laptop or desktop). CPU, load, uptime and
 // disk capacity come from Node (os.cpus, fs.statfs) with no child process. Commands that have
 // no native equivalent run at low frequency and are cached: vm_stat (memory), pmset (power),
-// ioreg (Apple GPU), netstat (network), and real °C temperatures via optional rootless CLI
-// probes (smctemp, macmon, osx-cpu-temp) or native IOKit/IOHID (`/usr/bin/python3` with
-// `/usr/bin/osascript -l JavaScript` fallback).
+// mount (volume attributes), ioreg (Apple GPU), netstat (network), and real °C temperatures via
+// optional rootless CLI probes (smctemp, macmon, osx-cpu-temp) or native IOKit/IOHID
+// (`/usr/bin/python3` with `/usr/bin/osascript -l JavaScript` fallback).
 
 import { existsSync } from 'node:fs'
 import { readdir, readlink, statfs } from 'node:fs/promises'
@@ -14,7 +14,7 @@ import { has, run } from '../exec.ts'
 import { netRates } from '../parsers/linux.ts'
 import {
   chipLabel,
-  isMacSystemVolume,
+  isMacUserVolume,
   isPhysicalMacNic,
   MACOS_IOHID_JXA,
   MACOS_IOHID_PY,
@@ -22,6 +22,7 @@ import {
   parseIoregGpu,
   parseMacIohid,
   parseMacmon,
+  parseMacMounts,
   parseNetstatIb,
   parseOsxCpuTemp,
   parsePmsetBatt,
@@ -66,15 +67,23 @@ export interface StatFsLike {
   bavail: number | bigint
 }
 
+/** `mount` output, or an empty string when the command fails. */
+async function readMacMountTable(): Promise<string> {
+  const r = await run('/sbin/mount', [], { timeoutMs: 3000 })
+  return r.code === 0 ? r.stdout : ''
+}
+
 /**
  * Reads macOS physical volumes: prefers `/System/Volumes/Data` (falling back to `/`) for the
  * primary APFS system volume, reports it cleanly as `/`, and deduplicates against `/` aliases
- * and sibling APFS volumes under `/Volumes/*`.
+ * and sibling APFS volumes under `/Volumes/*`. Read-only images and network shares are skipped
+ * before `statfs`, so an unreachable share cannot stall the sample.
  */
 export async function readMacDisks(
   statfsFn: (path: string) => Promise<StatFsLike> = statfs,
   readdirFn: (path: string) => Promise<string[]> = (p) => readdir(p),
-  readlinkFn: (path: string) => Promise<string> = (p) => readlink(p)
+  readlinkFn: (path: string) => Promise<string> = (p) => readlink(p),
+  mountTableFn: () => Promise<string> = readMacMountTable
 ): Promise<{ list: DiskInfo[]; filtered: number }> {
   const list: DiskInfo[] = []
   let filtered = 0
@@ -106,10 +115,11 @@ export async function readMacDisks(
     await probePrimary('/')
   }
 
-  const entries = await readdirFn('/Volumes').catch(() => [] as string[])
+  const [entries, mountTable] = await Promise.all([readdirFn('/Volumes').catch(() => [] as string[]), mountTableFn().catch(() => '')])
+  const mounts = parseMacMounts(mountTable)
   for (const name of entries) {
     const m = `/Volumes/${name}`
-    if (isMacSystemVolume(m)) {
+    if (!isMacUserVolume(m, mounts)) {
       filtered++
       continue
     }

@@ -545,3 +545,49 @@ export function chipLabel(brand: string): string {
 export function isMacSystemVolume(mount: string): boolean {
   return /^\/System\/Volumes\/(VM|Preboot|Update|xarts|iSCPreboot|Hardware|Recovery)|^\/private\/var\/vm|^\/Volumes\/com\.apple|^\/dev$|^\/\.timemachine|^\/Library\/Developer\/CoreSimulator/.test(mount)
 }
+
+export interface MacMount {
+  dev: string
+  mount: string
+  fs: string
+  readOnly: boolean
+}
+
+/** Optical images, network shares and synthetic filesystems: never local user capacity. */
+const MAC_IGNORED_FS = new Set(['cd9660', 'udf', 'cddafs', 'webdav', 'smbfs', 'afpfs', 'nfs', 'ftp', 'autofs', 'devfs'])
+
+/** `mount`, `df` and `readdir` can disagree on Unicode composition and trailing blanks. */
+const macMountKey = (mount: string): string => mount.trim().normalize('NFC')
+
+/**
+ * macOS `mount` output, keyed by mount point: `<device> on <mount point> (<fstype>, <option>, ...)`.
+ * Volume names may contain spaces and parentheses, so the attributes start at the last ` (` and the
+ * device ends at the first ` on `. Lines of any other shape are skipped.
+ */
+export function parseMacMounts(text: string): Map<string, MacMount> {
+  const out = new Map<string, MacMount>()
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    const on = line.indexOf(' on ')
+    const open = line.lastIndexOf(' (')
+    if (on <= 0 || open <= on + 4 || !line.endsWith(')')) continue
+    const mount = line.slice(on + 4, open)
+    const [fs, ...opts] = line.slice(open + 2, -1).split(',').map((o) => o.trim().toLowerCase())
+    if (!mount.startsWith('/') || !fs) continue
+    out.set(macMountKey(mount), { dev: line.slice(0, on), mount, fs, readOnly: opts.includes('read-only') || opts.includes('ro') })
+  }
+  return out
+}
+
+/**
+ * Whether a macOS mount point is a disk worth reporting. The boot volume always is: `/` is a sealed
+ * read-only snapshot on current macOS and the only system volume on releases without a Data volume.
+ * Any other read-only mount is an installer image, a snapshot or a system cryptex. A mount point
+ * missing from `mounts` is judged by its path alone, so a failed `mount` never hides a real disk.
+ */
+export function isMacUserVolume(mount: string, mounts: ReadonlyMap<string, MacMount>): boolean {
+  if (mount === '/' || mount === '/System/Volumes/Data') return true
+  if (isMacSystemVolume(mount)) return false
+  const info = mounts.get(macMountKey(mount))
+  return !info || !(info.readOnly || MAC_IGNORED_FS.has(info.fs))
+}

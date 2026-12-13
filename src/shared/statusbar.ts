@@ -3,8 +3,8 @@
 //
 // Orca limits: text ≤ 64 and tooltip ≤ 256 UTF-16 code units, a fixed icon set and five tones.
 // CPU temperature sits right beside CPU when a real sensor exists (never printing text thermal
-// labels). When space runs out, healthy optional fields are dropped first; per-component
-// warning or critical alerts (usage or temperature) are always preserved under budget.
+// labels). When space runs out, the device name shortens first, then healthy optional fields are
+// dropped; per-component warning or critical alerts (usage or temperature) are always preserved.
 
 import { hardCut, jsLen, middleEllipsis, middleEllipsisUtf16, pct, tempStr } from './format.ts'
 import {
@@ -29,6 +29,8 @@ import type { Cadence, HostView, Locale, PowerState, Sev } from './types.ts'
 
 export const TEXT_MAX = 64
 export const TIP_MAX = 256
+/** Device name limits in characters, tried in order until the whole text fits. */
+export const NAME_STEPS = [16, 12, 8] as const
 export const HOTTEST_COOLDOWN_MS = 10_000
 
 export const STATUS_ITEM_IDS = ['devmon-summary'] as const
@@ -58,7 +60,7 @@ export interface StatusContext {
   accent?: boolean
 }
 
-/** Short device name for the status bar (`k8s-node-05` → `k8s-…-05`). */
+/** Short device name for tight panel columns (`k8s-node-05` → `k8s-…-05`). */
 export const shortName = (prefs: Prefs, h: HostView): string => middleEllipsis(aliasOf(prefs, h))
 
 /** A GPU whose readings are live (not paused to keep a hybrid dGPU asleep). */
@@ -131,12 +133,14 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
   const en = c.locale === 'en-US'
   const f = c.prefs.statusBar.fields
   const unit = c.prefs.display.tempUnit
-  const nm = shortName(c.prefs, h)
+  const rawName = aliasOf(c.prefs, h)
+  const nm = middleEllipsis(rawName, NAME_STEPS[0])
   if (isDown(h)) return { text: hardCut(`${nm}: ${downText(L, h, c.now)}`, TEXT_MAX), sev: 'crit', icon: 'error' }
   if (h.status === 'probing' || !h.metrics) return { text: hardCut(`${nm}: ${L('探测中', 'probing')}`, TEXT_MAX), sev: 'ok', icon: 'cloud' }
   const m = h.metrics
   const parts: Part[] = []
-  const baseName = f.hostName ? (h.status === 'basic' ? `${nm}${L('(基础)', '(Basic)')}` : nm) : h.status === 'basic' ? L('基础', 'Basic') : ''
+  const nameSuffix = h.status === 'basic' ? L('(基础)', '(Basic)') : ''
+  const baseName = f.hostName ? nm + nameSuffix : h.status === 'basic' ? L('基础', 'Basic') : ''
   const name: Part | null = baseName ? { k: 'name', t: baseName, sev: 'ok' } : null
   if (name) parts.push(name)
   const mem = memPct(h)
@@ -202,20 +206,28 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
     }
   }
 
+  let sep = ' · '
   const join = () => {
-    const metricsText = parts.filter((p) => p.k !== 'name').map((p) => p.t).join(' · ')
+    const metricsText = parts.filter((p) => p.k !== 'name').map((p) => p.t).join(sep)
     const hasName = name && parts.includes(name)
     if (hasName && metricsText) return `${name.t}: ${metricsText}`
     if (hasName) return name.t
     return metricsText
   }
-  // 1. Drop healthy optional metrics first; warning and critical metrics always survive.
+  // 1. Shorten the device name step by step so every reading stays visible.
+  if (name && f.hostName) {
+    for (const max of NAME_STEPS.slice(1)) {
+      if (jsLen(join()) <= TEXT_MAX) break
+      name.t = middleEllipsis(rawName, max) + nameSuffix
+    }
+  }
+  // 2. Drop healthy optional metrics next; warning and critical metrics always survive.
   for (const k of ['gpu', 'load', 'disk', 'mem', 'cpu'] as const) {
     if (jsLen(join()) <= TEXT_MAX) break
     const i = parts.findIndex((p) => p.k === k && p.sev === 'ok')
     if (i >= 0) parts.splice(i, 1)
   }
-  // 2. If still over budget, shed any healthy inline temperature suffix on alerting metrics.
+  // 3. If still over budget, shed any healthy inline temperature suffix on alerting metrics.
   if (jsLen(join()) > TEXT_MAX) {
     for (const p of parts) {
       if (p.softTail && p.t.endsWith(p.softTail)) {
@@ -225,7 +237,7 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
       if (jsLen(join()) <= TEXT_MAX) break
     }
   }
-  // 3. Compact English labels before shrinking the host name.
+  // 4. Compact English labels before shrinking the host name further.
   if (jsLen(join()) > TEXT_MAX && en) {
     for (const p of parts) {
       if (p.k === 'cpu') p.t = p.t.replace(/^CPU /, 'C ')
@@ -234,9 +246,8 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
       else if (p.k === 'gpu') p.t = p.t.replace(/^GPU /, 'G ')
     }
   }
-  // 4. Shrink or drop the host name only when simultaneous alerts fill the bar.
+  // 5. Shrink below the last step or drop the host name only when simultaneous alerts fill the bar.
   if (jsLen(join()) > TEXT_MAX && name && parts.includes(name)) {
-    const rawName = aliasOf(c.prefs, h)
     for (let max = Math.min(jsLen(name.t) - 1, 8); max >= 4 && jsLen(join()) > TEXT_MAX; max--) {
       name.t = middleEllipsisUtf16(rawName, max)
     }
@@ -245,6 +256,9 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
       if (ni >= 0) parts.splice(ni, 1)
     }
   }
+  // 6. Five simultaneous alerts can exceed the budget without a name: tighten spacing, keep every value.
+  if (jsLen(join()) > TEXT_MAX) for (const p of parts) p.t = p.t.replace(' (', '(')
+  if (jsLen(join()) > TEXT_MAX) sep = ' '
   const text = hardCut(join() || middleEllipsisUtf16(nm, TEXT_MAX), TEXT_MAX)
   const sev = worstOf(parts.map((p) => p.sev))
   return { text, sev, icon: sev === 'crit' ? 'error' : sev === 'warn' ? 'warning' : h.status === 'basic' ? 'cloud' : 'activity' }

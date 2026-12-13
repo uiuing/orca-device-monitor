@@ -12,7 +12,7 @@ const GIB = 1024 ** 3
 
 export function fakeDeps(over: Partial<Deps> = {}): Deps {
   return {
-    version: '0.1.0',
+    version: '0.1.1',
     now: () => Date.now(),
     setTimer: (fn, ms) => {
       const t = setTimeout(fn, ms)

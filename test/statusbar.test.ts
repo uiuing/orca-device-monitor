@@ -332,6 +332,79 @@ test('single item (alerts.enabled=true): emoji alias with multiple critical aler
   assert.match(s.text, /磁盘 95%/)
 })
 
+test('device names up to 16 characters show in full and longer ones keep head and tail', () => {
+  const textFor = (name: string, over: Partial<HostView> = {}) => statusItems(ctx({ locale: 'en-US' }), host('ssh:box', { name, ...over }))[0].text
+  for (const name of ['Mac Studio', 'Ubuntu Server', 'MacBook Pro 16', 'sixteen-chars-ok']) {
+    assert.equal(textFor(name), `${name}: CPU 20% · Mem 38%`)
+  }
+  const long = 'render-farm-worker-node1'
+  assert.equal(long.length, 24)
+  assert.equal(textFor(long), 'render-farm-…de1: CPU 20% · Mem 38%')
+  assert.equal('render-farm-…de1'.length, 16)
+  assert.equal(textFor('Ubuntu Server', { status: 'auth', metrics: null }), 'Ubuntu Server: SSH auth failed')
+  assert.equal(textFor('Ubuntu Server', { status: 'probing', metrics: null }), 'Ubuntu Server: probing')
+})
+
+test('a tight budget shortens the device name from 16 to 12 to 8 characters before any reading is dropped', () => {
+  let prefs = defaultPrefs()
+  for (const f of ['disk', 'temp', 'gpu', 'gpuTemp']) prefs = setPath(prefs, `statusBar.fields.${f}`, true)
+  const textFor = (cpu: number, gpu: number) =>
+    statusItems(
+      ctx({ prefs, locale: 'zh-CN' }),
+      host('ssh:box', {
+        name: 'render-farm-worker-node1',
+        metrics: metrics({
+          cpu,
+          gpu: { kind: 'nvidia', name: 'RTX 4090', util: gpu, tempC: 42 },
+          temps: [{ src: 'cpu', label: 'k10temp Tctl', c: 45 }, { src: 'gpu', label: 'RTX 4090', c: 42 }]
+        })
+      })
+    )[0].text
+  assert.equal(textFor(7, 8), 'render-f…de1: CPU 7% (45°C) · 内存 38% · GPU 8% (42°C) · 磁盘 40%')
+  assert.equal(textFor(100, 100), 'rend…de1: CPU 100% (45°C) · 内存 38% · GPU 100% (42°C) · 磁盘 40%')
+  assert.ok(jsLen(textFor(100, 100)) <= TEXT_MAX)
+})
+
+test('every simultaneous alert survives the 64-unit budget in both locales', () => {
+  let prefs = setPath(defaultPrefs(), 'alerts.enabled', true)
+  for (const f of ['disk', 'temp', 'gpu', 'gpuTemp']) prefs = setPath(prefs, `statusBar.fields.${f}`, true)
+  for (const [load, deg] of [[97, 95], [100, 100]]) {
+    const all = host('ssh:box', {
+      name: 'render-farm-worker-node1',
+      metrics: metrics({
+        cpu: load,
+        mem: { totalBytes: 100 * GIB, usedBytes: load * GIB, cacheBytes: 0, swapTotalBytes: 0, swapUsedBytes: 0, quota: null },
+        gpu: { kind: 'nvidia', name: 'RTX 4090', util: load, tempC: deg },
+        disks: [{ mount: '/', fs: 'ext4', dev: 'sda1', sizeBytes: 100 * GIB, usedBytes: load * GIB, availBytes: (100 - load) * GIB }],
+        temps: [
+          { src: 'cpu', label: 'k10temp Tctl', c: deg },
+          { src: 'gpu', label: 'RTX 4090', c: deg },
+          { src: 'disk', label: 'nvme Composite', c: deg },
+          { src: 'battery', label: 'BAT0 temp', c: 46 }
+        ]
+      })
+    })
+    for (const unit of ['C', 'F'] as const) {
+      for (const locale of ['zh-CN', 'en-US'] as const) {
+        const [item] = statusItems(ctx({ prefs: setPath(prefs, 'display.tempUnit', unit), locale }), all)
+        checkLimits([item])
+        assert.equal(item.tone, 'danger')
+        assert.doesNotMatch(item.text, /…/)
+        assert.equal(item.text.match(new RegExp(`${load}%`, 'g'))?.length, 4, item.text)
+        assert.equal(item.text.match(/\d+°[CF]/g)?.length, 4, item.text)
+        assert.match(item.text, unit === 'C' ? /(电池|Bat) 46°C$/ : /(电池|Bat) 115°F$/)
+      }
+    }
+
+    // Four alerts leave room for a shortened name
+    const { battery: _battery, ...rest } = all.metrics!
+    const four = { ...all, metrics: { ...rest, battery: null, temps: [{ src: 'cpu' as const, label: 'k10temp Tctl', c: deg }] } }
+    const [item] = statusItems(ctx({ prefs: setPath(prefs, 'statusBar.fields.gpuTemp', false), locale: 'en-US' }), four)
+    checkLimits([item])
+    assert.match(item.text, /^rend.*…de1: CPU/)
+  }
+})
+
 test('tooltip uses inline separator, stays ≤256 chars, retains real readings when quiet and promotes alerts when enabled', () => {
   const tipQuiet = tooltip(ctx({ locale: 'en-US' }), busy)
   assert.ok(jsLen(tipQuiet) <= TIP_MAX)
@@ -587,6 +660,8 @@ test('devmon.prefs.v6 normalization and clean migration from v5, v4, v3, v2 and 
 })
 
 test('short names keep head and tail', () => {
+  assert.equal(middleEllipsis('render-farm-worker-node1', 16), 'render-farm-…de1')
+  assert.equal(middleEllipsis('Ubuntu Server', 16), 'Ubuntu Server')
   assert.equal(middleEllipsis('k8s-node-05'), 'k8s-…-05')
   assert.equal(middleEllipsis('mac-mini'), 'mac-mini')
   assert.equal(middleEllipsis('gpu-train-01', 6), 'gp…-01')

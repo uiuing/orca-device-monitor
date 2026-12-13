@@ -240,6 +240,82 @@ en0   1500  <Link#11>     a4:83:e7:00:00:01  5000     0    9000000     4000     
   )
 })
 
+const darwinSections = (mounts: string, df: string) =>
+  parseSections(`@@uname
+Darwin arm64
+@@mounts
+${mounts}
+@@df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+${df}
+@@end
+`)
+const usedPct = (d: { usedBytes: number; sizeBytes: number }) => Math.round((d.usedBytes / d.sizeBytes) * 100)
+
+test('remote macOS: a full read-only DMG is ignored while the Data volume and a writable external SSD are kept', () => {
+  const root = '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)'
+  const dmgMount = '/dev/disk4s1 on /Volumes/T3 Code (Beta) 0.1.16 Installer (hfs, local, nodev, nosuid, read-only, noowners, quarantine)'
+  const rootDf = '/dev/disk3s1s1   971350180  10912340 718799133     2%    /'
+  const dmgDf = '/dev/disk4s1        657408    654234      3174   100%    /Volumes/T3 Code (Beta) 0.1.16 Installer'
+  const r = metricsFromSections(
+    darwinSections(
+      [
+        root,
+        '/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)',
+        '/dev/disk5s1 on /Volumes/ExternalSSD (apfs, local, nodev, nosuid, journaled, noowners)',
+        dmgMount,
+        '/dev/disk6 on /Volumes/ISO Image (cd9660, local, nodev, nosuid)'
+      ].join('\n'),
+      [
+        rootDf,
+        '/dev/disk3s5     971350180 252551047 718799133    26%    /System/Volumes/Data',
+        '/dev/disk5s1    1000000000 400000000 600000000    40%    /Volumes/ExternalSSD',
+        dmgDf,
+        '/dev/disk6         6000000   6000000         0   100%    /Volumes/ISO Image'
+      ].join('\n')
+    ),
+    null,
+    1000
+  )!
+  assert.deepEqual(r.metrics.disks.map((d) => [d.mount, d.dev, usedPct(d)]), [['/', 'disk3s5', 26], ['/Volumes/ExternalSSD', 'disk5s1', 40]])
+
+  const rootOnly = metricsFromSections(darwinSections(`${root}\n${dmgMount}`, `${rootDf}\n${dmgDf}`), null, 1000)!
+  assert.deepEqual(rootOnly.metrics.disks.map((d) => [d.mount, d.dev]), [['/', 'disk3s1s1']])
+
+  const script = remoteSampleScript({ first: false, nvidia: false })
+  assert.match(script, /^s mounts; \/sbin\/mount 2>\/dev\/null$/m, 'mount attributes travel in the same batch')
+})
+
+test('remote Linux: snap, loop and image mounts are ignored while writable disks are kept', () => {
+  const r = metricsFromSections(
+    parseSections(`@@uname
+Linux x86_64
+@@stat
+cpu 1 0 1 10 0 0 0 0
+@@mounts
+/dev/sda2 / ext4 rw,relatime 0 0
+/dev/sdb1 /data xfs rw,relatime 0 0
+/dev/loop0 /snap/core24/1643 squashfs ro,nodev 0 0
+/dev/loop1 /mnt/image ext4 ro,relatime 0 0
+/dev/sr0 /media/dev/DVD udf ro,nosuid 0 0
+/dev/mapper/system /opt/system erofs ro 0 0
+@@df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/sda2        100000000  30000000  70000000      30% /
+/dev/sdb1        200000000  80000000 120000000      40% /data
+/dev/loop0           65536     65536         0     100% /snap/core24/1643
+/dev/loop1         1000000   1000000         0     100% /mnt/image
+/dev/sr0           4000000   4000000         0     100% /media/dev/DVD
+/dev/mapper/system  900000    900000         0     100% /opt/system
+@@end
+`),
+    null,
+    1000
+  )!
+  assert.deepEqual(r.metrics.disks.map((d) => [d.mount, usedPct(d)]), [['/', 30], ['/data', 40]])
+  assert.equal(r.metrics.virtualFiltered, 4)
+})
+
 test('cgroup cpu.max with zero quota never produces NaN CPU', () => {
   const sec = parseSections(`@@uname
 Linux x86_64

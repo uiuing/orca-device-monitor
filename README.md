@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Vitals for Orca
 
-A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.0`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
+A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.1`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
 
 ![Vitals for Orca](assets/cover.png)
 
@@ -55,14 +55,14 @@ https://github.com/uiuing/orca-device-monitor
 - **Elevated Overview-First Cockpit (`320px` – `1386px+`)**
   - **Elevated Apple-inspired cards**: centered at `max-width: 780px` with theme-derived canvas, card, and metric tile surfaces, `12px` inline micro-icons, and explicit `SSH · XXX ms` latency badges on remote SSH hosts (omitted on local machines). Switchable between elevated cards and a compact table in Settings, with an automatic search box when more than 8 visible hosts exist.
   - **Single-row dynamic metrics (CPU / Memory / GPU)**: compact inner tiles keep CPU, memory, and GPU on a single row across all widths (`320px` – `1386px+`), pairing live `tabular-nums` readings and clearly attributed CPU/GPU °C pills with gradient-filled sparklines over a `15m / 1h (default) / 6h` window (backed by a 6-hour / 1500-point ring buffer with cold-start X-axis scaling). Hovering scrubs only that tile's historical timestamp and value.
-  - **Quasi-static capacity bars (Disk / Battery)**: single-line `5px` horizontal capacity bars (`% · free`, preferring `/System/Volumes/Data` on macOS APFS) paired with SSD/NVMe and battery °C readings instead of noisy curves. Panel disk display (`metrics.disk`, default on) is decoupled from the status bar; Network and Battery toggles stay off by default (battery auto-surfaces when discharging or at `≤20%`).
+  - **Quasi-static capacity bars (Disk / Battery)**: single-line `5px` horizontal capacity bars (`% · free`, preferring `/System/Volumes/Data` on macOS APFS and ignoring read-only installer images, ISO / loop / snap mounts, and macOS network shares) paired with SSD/NVMe and battery °C readings instead of noisy curves. Panel disk display (`metrics.disk`, default on) is decoupled from the status bar; Network and Battery toggles stay off by default (battery auto-surfaces when discharging or at `≤20%`).
   - **Fast first-frame CPU reading**: local Linux, macOS, and Windows collectors take a lightweight `250ms` CPU counter delta on startup so real CPU% renders on the first frame.
 - **Native Themes & Automatic Locale**
   - Styled exclusively with Orca's allowlisted `--orca-*` tokens via `color-mix()` — zero `@keyframes`, zero `infinite` animations, and zero `prefers-color-scheme`. Adapts cleanly across light, dark, and custom Orca themes.
   - Follows `window.orca.locale` automatically (`en-US` and `zh-CN`) with no manual language toggle.
 - **Calm by Default (`devmon.prefs.v6`) & Right-Aligned Status Bar**
   - **Quiet default (`alerts.enabled: false`)**: online hosts keep a calm, neutral right-aligned status bar (`Host: CPU X% · Mem Y%`) and neutral temperature pills while preserving `offline` and `SSH auth failed` connection alerts.
-  - **Opt-in threshold alerts**: enabling threshold alerts in Settings restores automatic warning/critical highlights (orange/red), attention-priority grouping, and automatic thermal/disk escalation in the status bar under Orca's `≤64`-char UTF-16 budget (with a `≤256`-char single-line tooltip). Clicking the status bar item toggles the Vitals panel.
+  - **Opt-in threshold alerts**: enabling threshold alerts in Settings restores automatic warning/critical highlights (orange/red), attention-priority grouping, and automatic thermal/disk escalation in the status bar under Orca's `≤64`-char UTF-16 budget (with a `≤256`-char single-line tooltip). Device names show up to 16 characters and shorten automatically when the text would exceed that budget. Clicking the status bar item toggles the Vitals panel.
   - **Clean preference migration**: persists under `devmon.prefs.v6`, migrating seamlessly from `devmon.prefs.v5` (preserving existing preferences with `alerts.enabled: false`) and from `v4` / `v3` / `v2` / `v1` (preserving host customizations and temperature unit).
 - **Hardware-Attributed True °C Temperatures & Multi-Vendor GPU**
   - Every temperature reading is attributed to `'cpu' | 'gpu' | 'disk' | 'battery' | 'other'` with per-component warning/critical thresholds: CPU/GPU `[80, 92]°C`, Disk/NVMe `[60, 70]°C`, Battery `[40, 45]°C`. Never fabricates text thermal labels when no real numeric sensor exists.

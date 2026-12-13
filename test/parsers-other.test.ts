@@ -7,6 +7,7 @@ import {
   classifyMacSensor,
   decodeSmcTemp,
   isMacSystemVolume,
+  isMacUserVolume,
   MACOS_IOHID_JXA,
   MACOS_IOHID_PY,
   MACOS_SMC_GPU_KEYS,
@@ -15,6 +16,7 @@ import {
   parseMacIohid,
   parseMacLoad,
   parseMacmon,
+  parseMacMounts,
   parseNetstatIb,
   parseOsxCpuTemp,
   parsePmsetBatt,
@@ -26,7 +28,8 @@ import {
   SMC_TYPE_SP78,
   uptimeFromBoottime
 } from '../src/worker/parsers/darwin.ts'
-import { selectComponentTemp } from '../src/shared/health.ts'
+import { selectComponentTemp, tightestDisk } from '../src/shared/health.ts'
+import { host, metrics } from './helpers.ts'
 import { OsCpu } from '../src/worker/collectors/os-cpu.ts'
 import { parseWinBattery, parseWinProcs, windowsLabel, winProcRows } from '../src/worker/parsers/win32.ts'
 import { parseBusyboxTop, parseNvidiaSmi, parsePs } from '../src/worker/parsers/tools.ts'
@@ -525,7 +528,8 @@ test('macOS readMacDisks prefers /System/Volumes/Data over / and deduplicates bo
       return fakeStats[p]
     },
     async () => ['Macintosh HD', 'ExternalSSD', 'com.apple.TimeMachine.localsnapshots'],
-    async (p) => (p === '/Volumes/Macintosh HD' ? '/' : Promise.reject(new Error('EINVAL')))
+    async (p) => (p === '/Volumes/Macintosh HD' ? '/' : Promise.reject(new Error('EINVAL'))),
+    async () => ''
   )
   assert.equal(res.list.length, 2)
   assert.equal(res.list[0].mount, '/')
@@ -540,7 +544,8 @@ test('macOS readMacDisks prefers /System/Volumes/Data over / and deduplicates bo
       throw new Error('ENOENT')
     },
     async () => [],
-    async () => Promise.reject(new Error('EINVAL'))
+    async () => Promise.reject(new Error('EINVAL')),
+    async () => ''
   )
   assert.equal(fallback.list.length, 1)
   assert.equal(fallback.list[0].mount, '/')
@@ -560,7 +565,8 @@ test('macOS readMacDisks prefers /System/Volumes/Data over / and deduplicates bo
       return sameCapStats[p]
     },
     async () => ['DataSibling', 'ExtSSD-A', 'ExtSSD-B'],
-    async () => Promise.reject(new Error('EINVAL'))
+    async () => Promise.reject(new Error('EINVAL')),
+    async () => ''
   )
   assert.deepEqual(
     sameCap.list.map((d) => d.mount),
@@ -574,6 +580,109 @@ test('macOS readMacDisks prefers /System/Volumes/Data over / and deduplicates bo
   assert.equal(diskUsageStr(842 * GIB, 971 * GIB), '842 / 971G')
   assert.equal(diskUsageStr(1.2 * 1024 * GIB, 1.8 * 1024 * GIB), '1.2 / 1.8T')
   assert.equal(diskUsageStr(400 * GIB, 1.8 * 1024 * GIB), '400G / 1.8T')
+})
+
+const MAC_MOUNT_TABLE = `/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+/dev/disk3s6 on /System/Volumes/VM (apfs, local, noexec, journaled, noatime, nobrowse)
+/dev/disk3s2 on /System/Volumes/Preboot (apfs, local, journaled, nobrowse)
+/dev/disk3s4 on /System/Volumes/Update (apfs, local, journaled, nobrowse)
+/dev/disk3s3 on /System/Volumes/Recovery (apfs, local, journaled, nobrowse)
+/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+/dev/disk5s1 on /Volumes/ExternalSSD (apfs, local, nodev, nosuid, journaled, noowners)
+/dev/disk4s1 on /Volumes/T3 Code (Beta) 0.1.16 Installer (hfs, local, nodev, nosuid, read-only, noowners, quarantine, mounted by dev)
+/dev/disk6 on /Volumes/UBUNTU 24_04 (cd9660, local, nodev, nosuid, noowners)
+/dev/disk7 on /Volumes/UDF Disc (udf, local, nodev, nosuid, noowners)
+/dev/disk8 on /Volumes/Audio CD (cddafs, local, nodev, nosuid, noowners)
+//dev@nas/share on /Volumes/share (smbfs, nodev, nosuid, mounted by dev)
+http://dav.example/ on /Volumes/dav (webdav, nodev, nosuid, mounted by dev)
+afp_0abc on /Volumes/Legacy (afpfs, nodev, nosuid, mounted by dev)`
+
+test('macOS mount table: volume names with spaces, parentheses and " on " parse, malformed lines are skipped', () => {
+  const mounts = parseMacMounts(MAC_MOUNT_TABLE)
+  assert.equal(mounts.size, 16)
+  assert.deepEqual(mounts.get('/Volumes/T3 Code (Beta) 0.1.16 Installer'), {
+    dev: '/dev/disk4s1',
+    mount: '/Volumes/T3 Code (Beta) 0.1.16 Installer',
+    fs: 'hfs',
+    readOnly: true
+  })
+  assert.equal(mounts.get('/System/Volumes/Data')?.readOnly, false)
+
+  const odd = parseMacMounts(
+    [
+      '/dev/disk9s1 on /Volumes/Work on Disk (A) (exfat, local)',
+      '/dev/disk9s2 on /Volumes/read-only (apfs, local)',
+      '/dev/disk9s3 on /Volumes/Short (hfs, ro)',
+      '',
+      'garbage',
+      ' on  (',
+      '/dev/disk9s4 on /Volumes/Truncated (apfs, read-on',
+      '/dev/disk9s5 on /Volumes/NoAttributes',
+      '/dev/disk9s6 on relative (apfs, local)',
+      '/dev/disk9s7 on /Volumes/Empty ()'
+    ].join('\n')
+  )
+  assert.deepEqual(
+    [...odd.values()].map((m) => [m.mount, m.fs, m.readOnly]),
+    [
+      ['/Volumes/Work on Disk (A)', 'exfat', false],
+      ['/Volumes/read-only', 'apfs', false],
+      ['/Volumes/Short', 'hfs', true]
+    ]
+  )
+  assert.equal(parseMacMounts('').size, 0)
+})
+
+test('macOS user volumes: images, optical, network and helper volumes are rejected, writable disks and the boot volume are kept', () => {
+  const mounts = parseMacMounts(MAC_MOUNT_TABLE)
+  assert.deepEqual(
+    [...mounts.keys()].filter((m) => m.startsWith('/Volumes/') && isMacUserVolume(m, mounts)),
+    ['/Volumes/ExternalSSD']
+  )
+  for (const m of ['VM', 'Preboot', 'Update', 'Update/mnt1', 'Recovery']) assert.equal(isMacUserVolume(`/System/Volumes/${m}`, mounts), false, m)
+  assert.equal(isMacUserVolume('/', mounts), true, 'the sealed read-only root stays eligible')
+  assert.equal(isMacUserVolume('/System/Volumes/Data', mounts), true)
+  assert.equal(isMacUserVolume('/Volumes/MySSD', new Map()), true, 'a missing mount table never hides a disk')
+
+  const composed = parseMacMounts('/dev/disk4s1 on /Volumes/Cafe\u0301  (hfs, read-only)')
+  assert.equal(isMacUserVolume('/Volumes/Caf\u00e9', composed), false, 'Unicode composition and trailing blanks do not defeat the lookup')
+})
+
+test('macOS readMacDisks ignores a full read-only DMG and keeps the Data volume and a writable external SSD', async () => {
+  const gib = (size: number, usedPct: number) => ({ blocks: size * 1000, bsize: 1024 ** 3 / 1000, bavail: Math.round(size * 10 * (100 - usedPct)) })
+  const dmg = '/Volumes/T3 Code (Beta) 0.1.16 Installer'
+  const stats: Record<string, { blocks: number; bsize: number; bavail: number }> = {
+    '/': gib(926, 2),
+    '/System/Volumes/Data': gib(926, 26),
+    '/Volumes/ExternalSSD': gib(2000, 40),
+    [dmg]: gib(1, 100)
+  }
+  const probed: string[] = []
+  const statfsFn = async (p: string) => {
+    probed.push(p)
+    if (!stats[p]) throw new Error('ENOENT')
+    return stats[p]
+  }
+  const readdirFn = async () => ['ExternalSSD', dmg.slice('/Volumes/'.length), 'share', 'UBUNTU 24_04']
+  const readlinkFn = () => Promise.reject(new Error('EINVAL'))
+  const pctOf = (d: { usedBytes: number; sizeBytes: number }) => Math.round((d.usedBytes / d.sizeBytes) * 100)
+
+  const res = await readMacDisks(statfsFn, readdirFn, readlinkFn, async () => MAC_MOUNT_TABLE)
+  assert.deepEqual(res.list.map((d) => [d.mount, pctOf(d)]), [['/', 26], ['/Volumes/ExternalSSD', 40]])
+  assert.equal(res.filtered, 3)
+  assert.ok(!probed.includes(dmg) && !probed.includes('/Volumes/share'), 'ignored volumes are never probed')
+  assert.equal(tightestDisk(host('local', { metrics: metrics({ disks: res.list }) }))?.mount, '/Volumes/ExternalSSD')
+
+  delete stats['/System/Volumes/Data']
+  delete stats['/Volumes/ExternalSSD']
+  const rootOnly = await readMacDisks(statfsFn, readdirFn, readlinkFn, async () => MAC_MOUNT_TABLE)
+  assert.deepEqual(rootOnly.list.map((d) => [d.mount, pctOf(d)]), [['/', 2]], 'read-only root survives without a Data volume')
+
+  stats['/Volumes/ExternalSSD'] = gib(2000, 40)
+  const noTable = await readMacDisks(statfsFn, async () => ['ExternalSSD'], readlinkFn, () => Promise.reject(new Error('spawn failed')))
+  assert.deepEqual(noTable.list.map((d) => d.mount), ['/', '/Volumes/ExternalSSD'])
 })
 
 test('PowerShellHelper: enforces 4 MiB buffer cap, ignores stale child close and cleans up cleanly', async () => {
