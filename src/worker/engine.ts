@@ -44,6 +44,7 @@ import { liveChildren } from './exec.ts'
 import { isGitHostingDomain, type ExcludedOrcaEnv, type OrcaCliDiscovery, type OrcaEnvEntry } from './orca-cli.ts'
 import { backoffSec, cadence, isTimeJump, ledger, localPowerCheckSec, periodOf, realtimeRevert, type PolicyInput } from './policy.ts'
 import { cleanupControlDir, runtimeEnvironment, SSH_CLOSE_TIMEOUT_MS, type orcaBasic, type RemoteCollector, type SampleOutcome } from './remote.ts'
+import type { RemoteResult } from './collectors/remote-script.ts'
 import { Ring } from './ring.ts'
 
 export const REPOSITORY = 'https://github.com/uiuing/orca-device-monitor'
@@ -977,6 +978,22 @@ export class Engine {
     }
   }
 
+  private applyRemoteTiming(m: NonNullable<HostView['metrics']>, outMs: number, r: RemoteResult, measureRtt: boolean): void {
+    if (!measureRtt || !Number.isFinite(outMs)) {
+      m.rttMs = null
+      m.sampleMs = null
+      return
+    }
+    const sample = r.hadSleep ? Math.max(1, outMs - 300) : Math.max(0, outMs)
+    if (r.remoteExecMs != null && Number.isFinite(r.remoteExecMs)) {
+      m.sampleMs = Math.round(sample)
+      m.rttMs = Math.max(1, Math.round(outMs - r.remoteExecMs))
+    } else {
+      m.sampleMs = null
+      m.rttMs = Math.round(sample)
+    }
+  }
+
   private async sampleRemote(h: HostState): Promise<void> {
     const v = h.view
     const now = this.deps.now()
@@ -1007,12 +1024,7 @@ export class Engine {
     v.info = r.info
     v.caps = { ...defaultCaps(v.kind), ...r.caps, hostKind: v.kind, transport: v.caps.transport }
     v.status = 'full'
-    if (remote.transport.measureRtt !== false && Number.isFinite(out.ms)) {
-      const raw = r.hadSleep ? Math.max(1, out.ms - 300) : out.ms
-      v.metrics.rttMs = Math.max(0, Math.round(raw))
-    } else {
-      v.metrics.rttMs = null
-    }
+    this.applyRemoteTiming(v.metrics, out.ms, r, remote.transport.measureRtt !== false)
     h.nics = r.metrics.net ? [{ iface: r.metrics.net.iface, rxBps: r.metrics.net.rxBps, txBps: r.metrics.net.txBps }] : []
     this.succeeded(h, now)
   }
@@ -1029,10 +1041,13 @@ export class Engine {
     const v = h.view
     h.failures++
     v.error = message
-    if (kind === 'auth') v.status = 'auth'
-    else if (h.failures >= OFFLINE_AFTER || v.status === 'offline') {
+    if (kind === 'auth') {
+      v.status = 'auth'
+      h.remote?.resetDeltas()
+    } else if (h.failures >= OFFLINE_AFTER || v.status === 'offline') {
       v.status = 'offline'
       v.metrics = null
+      h.remote?.resetDeltas()
     }
     if (isDown(v)) {
       h.nextAt = this.deps.now() + (v.status === 'auth' ? 365 * 86_400_000 : backoffSec(h.failures) * 1000)
@@ -1549,10 +1564,7 @@ export class Engine {
       return { ok: false, text: out.message }
     }
     h.view.metrics = out.result.metrics
-    if (h.remote.transport.measureRtt !== false && Number.isFinite(out.ms)) {
-      const raw = out.result.hadSleep ? Math.max(1, out.ms - 300) : out.ms
-      h.view.metrics.rttMs = Math.max(0, Math.round(raw))
-    }
+    this.applyRemoteTiming(h.view.metrics, out.ms, out.result, h.remote.transport.measureRtt !== false)
     h.view.info = out.result.info
     h.view.caps = { ...defaultCaps(h.view.kind), ...out.result.caps, hostKind: h.view.kind, transport: h.view.caps.transport }
     h.view.status = 'full'

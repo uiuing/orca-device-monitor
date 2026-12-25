@@ -161,6 +161,7 @@ export class RemoteCollector {
   readonly transport: Transport
   private counters: RemoteCounters | null = null
   private nvidia: boolean | null = null
+  private os: 'linux' | 'darwin' | null = null
 
   constructor(transport: Transport) {
     this.transport = transport
@@ -168,18 +169,22 @@ export class RemoteCollector {
 
   resetDeltas(): void {
     this.counters = null
+    this.nvidia = null
+    this.os = null
   }
 
   async sample(now = Date.now()): Promise<SampleOutcome> {
     const first = this.counters == null
-    const script = remoteSampleScript({ first, nvidia: this.nvidia !== false })
+    const staticInfo = this.counters?.staticInfo == null
+    const script = remoteSampleScript({ first, nvidia: this.nvidia !== false, staticInfo, ...(this.os ? { os: this.os } : {}) })
     const r = await this.transport.exec(script, first ? 12_000 : 8_000)
     const sec = parseSections(r.stdout)
     if (r.code !== 0 || !sec.has('end')) return { ok: false, error: classifyFailure(r), message: shortError(r) }
     const result = metricsFromSections(sec, this.counters, now)
     if (!result) return { ok: false, error: 'offline', message: 'unreadable sample' }
     this.counters = result.counters
-    if (!result.darwin) this.nvidia = result.caps.gpuSource === 'nvidia'
+    this.os = result.darwin ? 'darwin' : 'linux'
+    if (!result.darwin) this.nvidia = result.counters.staticInfo == null ? null : result.caps.gpuSource === 'nvidia'
     return { ok: true, result, ms: r.ms }
   }
 

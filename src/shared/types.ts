@@ -109,6 +109,8 @@ export interface Metrics {
   net: { rxBps: number; txBps: number; iface: string } | null
   io: { readBps: number; writeBps: number } | null
   rttMs: number | null
+  /** End-to-end remote sampling duration in ms (excluding artificial first-tick sleep), when available. */
+  sampleMs?: number | null
   uptimeSec: number | null
 }
 

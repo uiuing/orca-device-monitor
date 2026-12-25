@@ -49,7 +49,7 @@ test('worker: hello, prefs v6, single right status bar item, events and clean sh
     prefs: { power: { profile: string }; alerts: { enabled: boolean }; view: { overviewDensity: string }; metrics: { disk: boolean; network: boolean; battery: boolean }; display: { chartWindow: string }; statusBar: { fields: { disk: boolean; temp: boolean; gpuTemp: boolean } } }
     sshCandidates: string[]
   }
-  assert.equal(snap.version, '0.1.1')
+  assert.equal(snap.version, '0.1.2')
   assert.equal(snap.locale, 'en-US')
   assert.equal(snap.hosts[0].id, 'local')
   assert.equal(snap.hosts[0].agents.length, 1)

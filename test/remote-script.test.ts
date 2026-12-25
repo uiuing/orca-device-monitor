@@ -5,10 +5,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { metricsFromSections, parseSections, remoteProcsScript, remoteSampleScript } from '../src/worker/collectors/remote-script.ts'
+import { metricsFromSections, parseRemoteExecMs, parseSections, remoteProcsScript, remoteSampleScript } from '../src/worker/collectors/remote-script.ts'
 import { parseBusyboxTop, parsePs } from '../src/worker/parsers/tools.ts'
 
 const linux = process.platform === 'linux'
@@ -424,4 +424,197 @@ rc6|card0/gt0|10150
   assert.equal(rAmd.caps.gpuSource, 'amd-drm')
   assert.equal(rAmd.metrics.gpu?.kind, 'amd')
   assert.equal(rAmd.metrics.gpu?.util, 64)
+})
+
+test('remote Linux script: valid POSIX syntax, builtin read replaces cat in loops, staticInfo and os specialization', () => {
+  const full = remoteSampleScript({ first: true, nvidia: true, staticInfo: true })
+  const steady = remoteSampleScript({ first: false, nvidia: false, staticInfo: false, os: 'linux' })
+  const darwinOnly = remoteSampleScript({ first: false, nvidia: false, os: 'darwin' })
+
+  // Valid POSIX sh syntax across all modes
+  for (const [label, script] of [['full', full], ['steady-linux', steady], ['darwin-only', darwinOnly]] as const) {
+    const check = spawnSync('sh', ['-n'], { input: script, encoding: 'utf8' })
+    assert.equal(check.status, 0, `${label} syntax error: ${check.stderr}`)
+  }
+
+  // No $(cat ...) subprocess forks remain in the Linux script
+  const linuxPart = full.slice(full.indexOf('rf() {'))
+  assert.doesNotMatch(linuxPart, /\$\(cat\b/, 'no $(cat ...) forks inside Linux remote script')
+  assert.match(linuxPart, /read -r _v/, 'uses POSIX builtin read -r helper')
+  assert.ok(!steady.includes('AppleSMC'), 'linux-only steady script omits Darwin IOHID/AppleSMC payload')
+  assert.ok(Buffer.byteLength(steady) < 6000 && Buffer.byteLength(steady) * 3 < Buffer.byteLength(full), `linux-only steady script stays compact (${Buffer.byteLength(steady)} B vs ${Buffer.byteLength(full)} B)`)
+
+  // staticInfo=true includes static sections; staticInfo=false omits them
+  for (const sec of ['s osrelease', 's kver', 's hostname', 's cpuinfo', 's nproc', 's dfimpl']) {
+    assert.ok(full.includes(sec), `full script includes ${sec}`)
+    assert.ok(!steady.includes(sec), `steady script omits ${sec}`)
+  }
+  assert.ok(steady.includes('s stat') && steady.includes('s hwmon') && steady.includes('s thermal'))
+})
+
+test('remote Linux hwmon + thermal POSIX shell block: skips redundant thermal_zone when hwmon has CPU, preserves fallback & non-CPU zones', () => {
+  const full = remoteSampleScript({ first: false, nvidia: false, staticInfo: false })
+  const rfMatch = /rf\(\) \{[\s\S]*?\n\}/.exec(full)
+  const hwBlockMatch = /s hwmon[\s\S]*?(?=\ns cgroup)/.exec(full)
+  assert.ok(rfMatch && hwBlockMatch, 'extracted rf() and hwmon/thermal shell blocks')
+
+  const runOnMockSys = (root: string): Map<string, string> => {
+    const script = [
+      's() { printf "\\n@@%s\\n" "$1"; }',
+      rfMatch[0],
+      hwBlockMatch[0]
+        .replaceAll('/sys/class/hwmon', `${root}/hwmon`)
+        .replaceAll('/sys/class/thermal', `${root}/thermal`),
+      's end'
+    ].join('\n')
+    const r = spawnSync('sh', ['-s'], { input: script, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    return parseSections(r.stdout)
+  }
+
+  // Case 1: hwmon has dedicated coretemp (without trailing newline!) -> thermal skips acpitz/iwlwifi, keeps gpu-thermal
+  const dir1 = mkdtempSync(join(tmpdir(), 'devmon-sys-cpu-'))
+  try {
+    mkdirSync(join(dir1, 'hwmon/hwmon0'), { recursive: true })
+    writeFileSync(join(dir1, 'hwmon/hwmon0/name'), 'coretemp') // intentionally no trailing newline
+    writeFileSync(join(dir1, 'hwmon/hwmon0/temp1_label'), 'Package id 0')
+    writeFileSync(join(dir1, 'hwmon/hwmon0/temp1_input'), '42000')
+    mkdirSync(join(dir1, 'hwmon/hwmon1'), { recursive: true })
+    writeFileSync(join(dir1, 'hwmon/hwmon1/name'), 'nvme\n')
+    writeFileSync(join(dir1, 'hwmon/hwmon1/temp1_label'), 'Composite\n')
+    writeFileSync(join(dir1, 'hwmon/hwmon1/temp1_input'), '35000\n')
+
+    mkdirSync(join(dir1, 'thermal/thermal_zone0'), { recursive: true })
+    writeFileSync(join(dir1, 'thermal/thermal_zone0/type'), 'acpitz\n')
+    writeFileSync(join(dir1, 'thermal/thermal_zone0/temp'), '25000\n')
+    mkdirSync(join(dir1, 'thermal/thermal_zone1'), { recursive: true })
+    writeFileSync(join(dir1, 'thermal/thermal_zone1/type'), 'iwlwifi_1\n')
+    writeFileSync(join(dir1, 'thermal/thermal_zone1/temp'), '31000\n')
+    mkdirSync(join(dir1, 'thermal/thermal_zone2'), { recursive: true })
+    writeFileSync(join(dir1, 'thermal/thermal_zone2/type'), 'gpu-thermal\n')
+    writeFileSync(join(dir1, 'thermal/thermal_zone2/temp'), '51000\n')
+
+    const sec = runOnMockSys(dir1)
+    assert.match(sec.get('hwmon') ?? '', /hwmon0\|coretemp\|Package id 0\|42000/)
+    assert.match(sec.get('hwmon') ?? '', /hwmon1\|nvme\|Composite\|35000/)
+    assert.equal(sec.get('thermal'), 'gpu-thermal|51000', 'skips acpitz/iwlwifi while preserving non-CPU gpu-thermal')
+  } finally {
+    rmSync(dir1, { recursive: true, force: true })
+  }
+
+  // Case 2: hwmon has only acpitz (no dedicated CPU sensor) -> full thermal_zone fallback runs
+  const dir2 = mkdtempSync(join(tmpdir(), 'devmon-sys-fallback-'))
+  try {
+    mkdirSync(join(dir2, 'hwmon/hwmon0'), { recursive: true })
+    writeFileSync(join(dir2, 'hwmon/hwmon0/name'), 'acpitz\n')
+    writeFileSync(join(dir2, 'hwmon/hwmon0/temp1_input'), '25000\n')
+    mkdirSync(join(dir2, 'thermal/thermal_zone0'), { recursive: true })
+    writeFileSync(join(dir2, 'thermal/thermal_zone0/type'), 'cpu-thermal\n')
+    writeFileSync(join(dir2, 'thermal/thermal_zone0/temp'), '48500\n')
+    mkdirSync(join(dir2, 'thermal/thermal_zone1'), { recursive: true })
+    writeFileSync(join(dir2, 'thermal/thermal_zone1/type'), 'acpitz\n')
+    writeFileSync(join(dir2, 'thermal/thermal_zone1/temp'), '26000\n')
+
+    const sec = runOnMockSys(dir2)
+    assert.match(sec.get('thermal') ?? '', /cpu-thermal\|48500/)
+    assert.match(sec.get('thermal') ?? '', /acpitz\|26000/)
+  } finally {
+    rmSync(dir2, { recursive: true, force: true })
+  }
+})
+
+test('remote Linux static metadata cache: steady-state ticks preserve all host info, honor live cgroup, and invalidate on reboot', () => {
+  const tick1 = parseSections(`@@uname
+Linux x86_64
+@@osrelease
+NAME="Ubuntu"
+VERSION_ID="26.04"
+@@kver
+6.19.0-generic
+@@hostname
+ubuntu-box
+@@cpuinfo
+model name\t: Intel(R) Core(TM) Ultra 7 255H
+@@nproc
+16
+@@stat
+cpu  100 0 100 800 0 0 0 0
+@@stat2
+cpu  200 0 150 900 0 0 0 0
+@@meminfo
+MemTotal: 65536000 kB
+MemAvailable: 50000000 kB
+@@uptime
+5000.25 40000.00
+@@dfimpl
+busybox
+@@execms
+342
+@@end
+`)
+  const r1 = metricsFromSections(tick1, null, 10_000)!
+  assert.equal(r1.info.osLabel, 'Ubuntu 26.04')
+  assert.equal(r1.info.cpuModel, 'Intel Core Ultra 7 255H')
+  assert.equal(r1.info.cores, 16)
+  assert.equal(r1.info.hostname, 'ubuntu-box')
+  assert.equal(r1.caps.shellFlavor, 'busybox')
+  assert.equal(r1.remoteExecMs, 342)
+  assert.ok(r1.counters.staticInfo, 'cached staticInfo after full tick')
+
+  // Steady-state tick omits osrelease/kver/hostname/cpuinfo/nproc/dfimpl
+  const tick2 = parseSections(`@@uname
+Linux x86_64
+@@stat
+cpu  350 0 200 1200 0 0 0 0
+@@meminfo
+MemTotal: 65536000 kB
+MemAvailable: 48000000 kB
+@@uptime
+5015.30 40120.00
+@@cgroup
+cpu.max=400000 100000
+@@execms
+36
+@@end
+`)
+  const r2 = metricsFromSections(tick2, r1.counters, 25_000)!
+  assert.equal(r2.info.osLabel, 'Ubuntu 26.04')
+  assert.equal(r2.info.cpuModel, 'Intel Core Ultra 7 255H')
+  assert.equal(r2.info.cores, 4, 'live cgroup cpu quota still applied over cached nproc')
+  assert.equal(r2.info.hostname, 'ubuntu-box')
+  assert.equal(r2.caps.shellFlavor, 'busybox')
+  assert.equal(r2.remoteExecMs, 36)
+  assert.ok(r2.counters.staticInfo, 'staticInfo retained while uptime advances')
+
+  // Remote reboot (uptime drops from 5015 -> 18) invalidates cached staticInfo for the next tick
+  const tick3 = parseSections(`@@uname
+Linux x86_64
+@@stat
+cpu  50 0 20 500 0 0 0 0
+@@meminfo
+MemTotal: 65536000 kB
+MemAvailable: 60000000 kB
+@@uptime
+18.10 120.00
+@@end
+`)
+  const r3 = metricsFromSections(tick3, r2.counters, 40_000)!
+  assert.equal(r3.counters.staticInfo, undefined, 'reboot invalidates cached staticInfo so next tick re-queries')
+})
+
+test('parseRemoteExecMs: parses @@exect (sub-100ms leading zeros safe), @@execms, @@execup, and rejects invalid/backward values', () => {
+  assert.equal(parseRemoteExecMs(parseSections('@@exect\n1798233833.994120000 1798233834.037450000\n@@end')), 43)
+  assert.equal(parseRemoteExecMs(parseSections('@@exect\n1798233834.003144308 1798233834.047374913\n@@end')), 44)
+  assert.equal(parseRemoteExecMs(parseSections('@@exect\n1798233834.500000000 1798233834.400000000\n@@end')), null)
+  // Backward clock steps (cross-second or sub-millisecond) must return null and never -0
+  assert.equal(parseRemoteExecMs(parseSections('@@exect\n100.000000000 99.999900000\n@@end')), null)
+  assert.equal(parseRemoteExecMs(parseSections('@@exect\n100.500100000 100.500000000\n@@end')), null)
+  assert.equal(Object.is(parseRemoteExecMs(parseSections('@@exect\n100.500000000 100.500000000\n@@end')), 0), true)
+  assert.equal(parseRemoteExecMs(parseSections('@@execms\n42\n@@end')), 42)
+  assert.equal(parseRemoteExecMs(parseSections('@@execms\n0\n@@end')), 0)
+  assert.equal(parseRemoteExecMs(parseSections('@@execup\n1234.50 1234.54\n@@end')), 40)
+  assert.equal(parseRemoteExecMs(parseSections('@@execms\n-5\n@@execup\n10.00 10.03\n@@end')), 30)
+  assert.equal(parseRemoteExecMs(parseSections('@@execms\n9999999\n@@end')), null)
+  assert.equal(parseRemoteExecMs(parseSections('@@execup\n20.00 19.50\n@@end')), null)
+  assert.equal(parseRemoteExecMs(parseSections('@@uname\nDarwin arm64\n@@end')), null)
 })

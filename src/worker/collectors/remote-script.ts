@@ -66,9 +66,18 @@ export interface ScriptOptions {
   first: boolean
   /** Query nvidia-smi this tick. */
   nvidia: boolean
+  /** Include static host metadata (os-release, kernel version, hostname, CPU model, nproc, df flavor). Defaults to true. */
+  staticInfo?: boolean
+  /** Restrict emitted script to a known target OS (skips shipping 16 KB of Darwin probes to Linux hosts). */
+  os?: 'linux' | 'darwin'
 }
 
 const LINUX = (o: ScriptOptions) => `
+rf() {
+  _v=""
+  [ -r "$1" ] || return 1
+  { read -r _v < "$1"; } 2>/dev/null || [ -n "$_v" ]
+}
 igpu() {
   for c in /sys/class/drm/card*; do
     [ -d "$c" ] || continue
@@ -76,28 +85,28 @@ igpu() {
     case "$cn" in card[0-9]|card[0-9][0-9]) ;; *) continue ;; esac
     drv=$(readlink "$c/device/driver" 2>/dev/null)
     drv=\${drv##*/}
-    ven=$(cat "$c/device/vendor" 2>/dev/null)
+    rf "$c/device/vendor"; ven=$_v
     case "$drv:$ven" in i915:*|xe:*|*:0x8086|*:0X8086) ;; *) continue ;; esac
     found=0
     for g in "$c"/gt/gt*/rc6_residency_ms; do
-      [ -r "$g" ] || continue
+      rf "$g" || continue
       gn=\${g%/rc6_residency_ms}; gn=\${gn##*/}
-      echo "rc6|$cn/$gn|$(cat "$g" 2>/dev/null)"
+      printf 'rc6|%s/%s|%s\\n' "$cn" "$gn" "$_v"
       found=1
     done
     if [ "$found" = 0 ]; then
       for g in "$c"/device/tile*/gt*/gtidle/idle_residency_ms; do
-        [ -r "$g" ] || continue
+        rf "$g" || continue
         rest=\${g#"$c"/device/}
         tk=\${rest%/gtidle/idle_residency_ms}
-        echo "rc6|$cn/$tk|$(cat "$g" 2>/dev/null)"
+        printf 'rc6|%s/%s|%s\\n' "$cn" "$tk" "$_v"
         found=1
       done
     fi
     if [ "$found" = 0 ]; then
       for lf in "$c/gt_rc6_residency_ms" "$c/power/rc6_residency_ms"; do
-        if [ -r "$lf" ]; then
-          echo "rc6|$cn/gt0|$(cat "$lf" 2>/dev/null)"
+        if rf "$lf"; then
+          printf 'rc6|%s/gt0|%s\\n' "$cn" "$_v"
           found=1
           break
         fi
@@ -105,35 +114,35 @@ igpu() {
     fi
     ffound=0
     for f in "$c"/gt/gt*/rps_act_freq_mhz; do
-      [ -r "$f" ] || continue
+      rf "$f" || continue
       gn=\${f%/rps_act_freq_mhz}; gn=\${gn##*/}
-      echo "freq|$cn/$gn|$(cat "$f" 2>/dev/null)"
+      printf 'freq|%s/%s|%s\\n' "$cn" "$gn" "$_v"
       ffound=1
     done
     if [ "$ffound" = 0 ]; then
       for f in "$c"/device/tile*/gt*/freq0/act_freq "$c"/device/tile*/gt*/freq0/cur_freq; do
-        [ -r "$f" ] || continue
+        rf "$f" || continue
         rest=\${f#"$c"/device/}
         tk=\${rest%/freq0/*}
-        echo "freq|$cn/$tk|$(cat "$f" 2>/dev/null)"
+        printf 'freq|%s/%s|%s\\n' "$cn" "$tk" "$_v"
         ffound=1
       done
     fi
     if [ "$ffound" = 0 ]; then
       for f in "$c/gt_act_freq_mhz" "$c/gt_cur_freq_mhz"; do
-        if [ -r "$f" ]; then
-          echo "freq|$cn/gt0|$(cat "$f" 2>/dev/null)"
+        if rf "$f"; then
+          printf 'freq|%s/gt0|%s\\n' "$cn" "$_v"
           break
         fi
       done
     fi
   done
-}
+}${o.staticInfo !== false ? `
 s osrelease; cat /etc/os-release 2>/dev/null
-s kver; cat /proc/sys/kernel/osrelease 2>/dev/null
-s hostname; cat /proc/sys/kernel/hostname 2>/dev/null
+s kver; rf /proc/sys/kernel/osrelease && printf '%s\\n' "$_v"
+s hostname; rf /proc/sys/kernel/hostname && printf '%s\\n' "$_v"
 s cpuinfo; grep -m1 -E '^(model name|Model|Hardware|cpu model)' /proc/cpuinfo 2>/dev/null
-s nproc; nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo
+s nproc; nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo` : ''}
 s stat; cat /proc/stat 2>/dev/null
 s intelgpu; igpu${o.first ? `
 sleep 0.3
@@ -145,29 +154,47 @@ s uptime; cat /proc/uptime 2>/dev/null
 s netdev; cat /proc/net/dev 2>/dev/null
 s diskstats; cat /proc/diskstats 2>/dev/null
 s mounts; cat /proc/mounts 2>/dev/null
-s df; df -kP 2>/dev/null
-s dfimpl; { df --help 2>&1; readlink -f "$(command -v df)" 2>/dev/null; } | grep -m1 -io busybox
+s df; df -kP 2>/dev/null${o.staticInfo !== false ? `
+s dfimpl; { df --help 2>&1; readlink -f "$(command -v df)" 2>/dev/null; } | grep -m1 -io busybox` : ''}
 s hwmon
+hw_cpu=0
 for d in /sys/class/hwmon/hwmon*; do
   [ -d "$d" ] || continue
-  n=$(cat "$d/name" 2>/dev/null)
+  rf "$d/name"; n=$_v
+  is_cpu=0
+  case "$n" in
+    k10temp*|coretemp*|zenpower*|cpu_thermal*|cpu-thermal*|soc_thermal*|soc-thermal*|cputemp*|apple_soc*|scpi_sensors*|bcm2835_thermal*|thinkpad_cpu*|aml_thermal*|mtktscpu*|tegra*|cpu[0-9]*_thermal*) is_cpu=1 ;;
+  esac
   for f in "$d"/temp*_input; do
     [ -r "$f" ] || continue
-    echo "\${d##*/}|$n|$(cat "\${f%_input}_label" 2>/dev/null)|$(cat "$f" 2>/dev/null)"
+    rf "\${f%_input}_label"; l=$_v
+    rf "$f"; v=$_v
+    printf '%s|%s|%s|%s\\n' "\${d##*/}" "$n" "$l" "$v"
+    if [ "$is_cpu" = 1 ] && [ "$hw_cpu" = 0 ]; then
+      case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -gt 0 ] && [ "$v" -lt 150000 ] && hw_cpu=1 ;; esac
+    fi
   done
 done
 s thermal
 for z in /sys/class/thermal/thermal_zone*; do
-  [ -r "$z/temp" ] && echo "$(cat "$z/type" 2>/dev/null)|$(cat "$z/temp" 2>/dev/null)"
+  [ -r "$z/temp" ] || continue
+  rf "$z/type"; t=$_v
+  if [ "$hw_cpu" = 1 ]; then
+    case "$t" in
+      *[Gg][Pp][Uu]*|*[Nn][Vv][Mm][Ee]*|*[Dd][Ii][Ss][Kk]*|*[Ss][Ss][Dd]*|*[Bb][Aa][Tt]*) ;;
+      *) continue ;;
+    esac
+  fi
+  rf "$z/temp" && printf '%s|%s\\n' "$t" "$_v"
 done
 s cgroup
-for k in memory.max memory.current cpu.max; do [ -r "/sys/fs/cgroup/$k" ] && echo "$k=$(cat "/sys/fs/cgroup/$k")"; done
+for k in memory.max memory.current cpu.max; do rf "/sys/fs/cgroup/$k" && printf '%s=%s\\n' "$k" "$_v"; done
 [ -r /sys/fs/cgroup/memory.stat ] && sed -n 's/^file /memory.stat.file=/p' /sys/fs/cgroup/memory.stat
-for k in memory.limit_in_bytes memory.usage_in_bytes; do [ -r "/sys/fs/cgroup/memory/$k" ] && echo "$k=$(cat "/sys/fs/cgroup/memory/$k")"; done
+for k in memory.limit_in_bytes memory.usage_in_bytes; do rf "/sys/fs/cgroup/memory/$k" && printf '%s=%s\\n' "$k" "$_v"; done
 [ -r /sys/fs/cgroup/memory/memory.stat ] && sed -n 's/^cache /memory.stat.cache=/p' /sys/fs/cgroup/memory/memory.stat
-for k in cpu.cfs_quota_us cpu.cfs_period_us; do [ -r "/sys/fs/cgroup/cpu/$k" ] && echo "$k=$(cat "/sys/fs/cgroup/cpu/$k")"; done
+for k in cpu.cfs_quota_us cpu.cfs_period_us; do rf "/sys/fs/cgroup/cpu/$k" && printf '%s=%s\\n' "$k" "$_v"; done
 s drm
-for c in /sys/class/drm/card*/device/gpu_busy_percent; do [ -r "$c" ] && echo "$c|$(cat "$c")"; done
+for c in /sys/class/drm/card*/device/gpu_busy_percent; do rf "$c" && printf '%s|%s\\n' "$c" "$_v"; done
 s tools
 command -v nvidia-smi >/dev/null 2>&1 && echo nvidia-smi${o.nvidia ? `
 if command -v nvidia-smi >/dev/null 2>&1; then s nvidia; nvidia-smi ${NVIDIA_QUERY} 2>/dev/null; fi` : ''}`
@@ -218,14 +245,55 @@ fi
 s netstat; netstat -ibn 2>/dev/null
 s gpu; ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null | grep -o '"Device Utilization %"=[0-9]*' | head -n 1`
 
+const LINUX_TIMER_START = `t0=$(date +%s.%N 2>/dev/null)
+u0=""
+case "$t0" in
+  ''|*[!0-9.]*|*.*.*) t0="" ;;
+  *.*) ;;
+  *) t0="" ;;
+esac
+if [ -z "$t0" ] && [ -r /proc/uptime ]; then
+  { read -r u0 _ < /proc/uptime; } 2>/dev/null || u0=""
+fi`
+
+const LINUX_TIMER_END = `if [ -n "$t0" ]; then
+  t1=$(date +%s.%N 2>/dev/null)
+  case "$t1" in ''|*[!0-9.]*|*.*.*) ;; *.*) s exect; printf '%s %s\\n' "$t0" "$t1" ;; esac
+elif [ -n "$u0" ] && [ -r /proc/uptime ]; then
+  { read -r u1 _ < /proc/uptime; } 2>/dev/null || u1=""
+  [ -n "$u1" ] && { s execup; printf '%s %s\\n' "$u0" "$u1"; }
+fi`
+
 /** The whole per-tick script; it is sent on stdin to `sh -s`, so no remote quoting is involved. */
 export function remoteSampleScript(o: ScriptOptions): string {
+  if (o.os === 'linux') {
+    return `export LC_ALL=C
+s() { printf '\\n@@%s\\n' "$1"; }
+${LINUX_TIMER_START}
+s uname; uname -sm${LINUX(o)}
+${LINUX_TIMER_END}
+s end
+`
+  }
+  if (o.os === 'darwin') {
+    return `export LC_ALL=C
+s() { printf '\\n@@%s\\n' "$1"; }
+s uname; uname -sm${DARWIN}
+s end
+`
+  }
   return `export LC_ALL=C
 s() { printf '\\n@@%s\\n' "$1"; }
-s uname; uname -sm
-if [ "$(uname -s)" = Darwin ]; then${DARWIN}
-else${LINUX(o)}
-fi
+u=$(uname -sm)
+s uname; printf '%s\\n' "$u"
+case "$u" in
+  Darwin*)${DARWIN}
+    ;;
+  *)
+${LINUX_TIMER_START}${LINUX(o)}
+${LINUX_TIMER_END}
+    ;;
+esac
 s end
 `
 }
@@ -255,6 +323,16 @@ export function parseSections(text: string): Map<string, string> {
   return out
 }
 
+/** Static Linux host metadata cached across steady-state ticks until reconnect, reset, or reboot. */
+export interface RemoteStaticInfo {
+  osLabel: string
+  cpuModel: string
+  nproc: number
+  hostname?: string
+  wsl: boolean
+  busybox: boolean
+}
+
 /** Counters kept between ticks to turn cumulative values into rates. */
 export interface RemoteCounters {
   at: number
@@ -262,6 +340,8 @@ export interface RemoteCounters {
   net: NetCounter[]
   disk: DiskCounter[]
   intelGpu?: IntelGpuSample | null
+  uptimeSec?: number | null
+  staticInfo?: RemoteStaticInfo
 }
 
 export interface RemoteResult {
@@ -274,6 +354,39 @@ export interface RemoteResult {
   wsl: boolean
   /** First Linux tick included a 0.3 s sleep between two /proc/stat reads. */
   hadSleep: boolean
+  /** Remote script execution time in ms when measured on the target host, else null. */
+  remoteExecMs: number | null
+}
+
+const MAX_REMOTE_EXEC_MS = 600_000
+
+function parseTimestampPairMs(raw: string | undefined): number | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(/\s+/)
+  if (parts.length < 2) return null
+  const pa = /^(\d+)\.(\d+)$/.exec(parts[0])
+  const pb = /^(\d+)\.(\d+)$/.exec(parts[1])
+  if (!pa || !pb) return null
+  const secDiff = Number(pb[1]) - Number(pa[1])
+  if (!Number.isFinite(secDiff) || secDiff < 0 || secDiff > 601) return null
+  const fracA = Number(pa[2].padEnd(6, '0').slice(0, 6)) / 1000
+  const fracB = Number(pb[2].padEnd(6, '0').slice(0, 6)) / 1000
+  const deltaMs = secDiff * 1000 + (fracB - fracA)
+  if (!Number.isFinite(deltaMs) || deltaMs < 0 || deltaMs > MAX_REMOTE_EXEC_MS) return null
+  return Math.round(deltaMs)
+}
+
+/** Parses remote script execution duration from `@@exect` (`date +%s.%N` pair), `@@execms`, or `@@execup` (`/proc/uptime` pair). */
+export function parseRemoteExecMs(sec: Map<string, string>): number | null {
+  const exect = parseTimestampPairMs(sec.get('exect'))
+  if (exect != null) return exect
+  const msRaw = sec.get('execms')?.trim()
+  if (msRaw != null && msRaw !== '') {
+    const ms = Number(msRaw)
+    if (Number.isFinite(ms) && ms >= 0 && ms <= MAX_REMOTE_EXEC_MS) return ms
+  }
+  return parseTimestampPairMs(sec.get('execup'))
 }
 
 const archOf = (m: string): HostCapabilities['arch'] =>
@@ -294,15 +407,16 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
   const dt = first ? 0.3 : prev ? (now - prev.at) / 1000 : 0
   const cpu = base ? cpuDelta(base.total, stat.total) : null
   const cores = base ? coreDeltas(base.cores, stat.cores) : null
+  const cached = prev?.staticInfo
   const cg = parseCgroup(Object.fromEntries((sec.get('cgroup') ?? '').split('\n').map((l) => l.split('=')).filter((p) => p.length === 2).map(([k, v]) => [k.trim(), v.trim()])))
   let mem = memFromMeminfo(parseMeminfo(sec.get('meminfo') ?? ''))
-  const kver = sec.get('kver') ?? ''
-  const wsl = /microsoft/i.test(kver)
+  const wsl = sec.has('kver') ? /microsoft/i.test(sec.get('kver') ?? '') : (cached?.wsl ?? false)
   if (mem) {
     mem = applyCgroupMem(mem, cg)
     if (wsl && mem.quota == null) mem = { ...mem, quota: 'wsl' }
   }
-  const nproc = Number(sec.get('nproc')) || stat.cores.length || 1
+  const parsedNproc = sec.has('nproc') ? Number(sec.get('nproc')) : Number.NaN
+  const nproc = Number.isFinite(parsedNproc) && parsedNproc > 0 ? parsedNproc : (cached?.nproc ?? (stat.cores.length || 1))
   const validCpuLimit = cg.cpuLimit != null && Number.isFinite(cg.cpuLimit) && cg.cpuLimit > 0 ? cg.cpuLimit : null
   const cores2 = validCpuLimit != null ? Math.max(1, Math.round(validCpuLimit * 10) / 10) : nproc
   // A CPU quota caps the container below the host: scale usage to the quota.
@@ -346,7 +460,18 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
   const disk = parseDiskstats(sec.get('diskstats') ?? '')
   const rates = prev && dt > 0 ? netRates(prev.net, net, (now - prev.at) / 1000) : []
   const io = prev ? ioRate(prev.disk, disk, (now - prev.at) / 1000) : null
-  const busybox = /busybox/i.test(sec.get('dfimpl') ?? '')
+  const busybox = sec.has('dfimpl') ? /busybox/i.test(sec.get('dfimpl') ?? '') : (cached?.busybox ?? false)
+  const uptimeSec = parseUptime(sec.get('uptime') ?? '')
+  const rebooted = prev?.uptimeSec != null && uptimeSec != null && uptimeSec + 5 < prev.uptimeSec
+  const osLabel = sec.has('osrelease') ? (osReleaseLabel(sec.get('osrelease') ?? '') ?? 'Linux') : (cached?.osLabel ?? 'Linux')
+  const cpuModel = sec.has('cpuinfo') ? (cpuModelFromCpuinfo(sec.get('cpuinfo') ?? '') ?? '') : (cached?.cpuModel ?? '')
+  const hostname = sec.has('hostname') ? ((sec.get('hostname') ?? '').trim() || undefined) : cached?.hostname
+  const hasFullStatic = sec.has('osrelease') && sec.has('kver') && sec.has('nproc')
+  const nextStatic: RemoteStaticInfo | undefined = rebooted
+    ? undefined
+    : hasFullStatic
+      ? { osLabel, cpuModel, nproc, ...(hostname ? { hostname } : {}), wsl, busybox }
+      : cached
 
   const metrics: Metrics = {
     at: now,
@@ -363,13 +488,13 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
     net: rates[0] ? { rxBps: rates[0].rxBps, txBps: rates[0].txBps, iface: rates[0].iface } : null,
     io,
     rttMs: null,
-    uptimeSec: parseUptime(sec.get('uptime') ?? '')
+    uptimeSec
   }
   const info: HostInfo = {
-    osLabel: osReleaseLabel(sec.get('osrelease') ?? '') ?? 'Linux',
-    cpuModel: cpuModelFromCpuinfo(sec.get('cpuinfo') ?? '') ?? '',
+    osLabel,
+    cpuModel,
     cores: Math.round(cores2) || nproc,
-    hostname: (sec.get('hostname') ?? '').trim() || undefined
+    hostname
   }
   const caps: Partial<HostCapabilities> = {
     os: 'linux',
@@ -379,7 +504,16 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
     thermalSource: hw.length ? 'hwmon' : zones.length ? 'thermal-zone' : nvidia?.tempC != null ? 'nvidia' : 'none',
     gpuSource: tools.includes('nvidia-smi') ? 'nvidia' : drm.length ? 'amd-drm' : intelCur ? 'intel-drm' : 'none'
   }
-  return { metrics, info, caps, counters: { at: now, stat, net, disk, intelGpu: intelCur }, darwin: false, wsl, hadSleep: sec.has('stat2') }
+  return {
+    metrics,
+    info,
+    caps,
+    counters: { at: now, stat, net, disk, intelGpu: intelCur, uptimeSec, ...(nextStatic ? { staticInfo: nextStatic } : {}) },
+    darwin: false,
+    wsl,
+    hadSleep: sec.has('stat2'),
+    remoteExecMs: parseRemoteExecMs(sec)
+  }
 }
 
 function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | null, now: number, uname: string): RemoteResult {
@@ -491,5 +625,5 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
     gpuSource: apple ? 'apple-silicon' : 'none',
     hasBattery: !!batt.battery
   }
-  return { metrics, info, caps, counters: { at: now, stat: null, net: nics, disk: [] }, darwin: true, wsl: false, hadSleep: false }
+  return { metrics, info, caps, counters: { at: now, stat: null, net: nics, disk: [] }, darwin: true, wsl: false, hadSleep: false, remoteExecMs: parseRemoteExecMs(sec) }
 }

@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Vitals for Orca
 
-A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.1`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
+A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.2`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
 
 ![Vitals for Orca](assets/cover.png)
 

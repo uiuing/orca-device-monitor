@@ -17,7 +17,9 @@ import { LinuxLocal } from '../src/worker/collectors/local-linux.ts'
 import { NvidiaGate } from '../src/worker/collectors/nvidia.ts'
 import { liveChildren, run, type ExecResult } from '../src/worker/exec.ts'
 import type { OrcaCliDiscovery } from '../src/worker/orca-cli.ts'
-import type { PowerSource, Snapshot, SnapshotDelta } from '../src/shared/types.ts'
+import { sshTimingTitle } from '../src/panel/render.ts'
+import { S as panelState } from '../src/panel/state.ts'
+import type { HostView, PowerSource, Snapshot, SnapshotDelta } from '../src/shared/types.ts'
 import { metrics } from './helpers.ts'
 
 // ---------------------------------------------------------------------------------------------
@@ -210,7 +212,7 @@ async function world(
     logs: []
   } as unknown as World
   const deps: Deps = {
-    version: '0.1.1',
+    version: '0.1.2',
     now: () => clock.t,
     setTimer: clock.set,
     clearTimer: clock.clear,
@@ -569,7 +571,7 @@ test('discovery: this machine, SSH hosts of workspaces and paired servers in bas
   assert.equal(gpu.status, 'basic')
   assert.equal(gpu.metrics?.cpu, null, 'basic mode has no CPU number')
   assert.equal(s.hosts[0].agents.length, 1, 'agents of the active local workspace')
-  assert.equal(s.version, '0.1.1')
+  assert.equal(s.version, '0.1.2')
   assert.equal(s.repository, 'https://github.com/uiuing/orca-device-monitor')
   await w.engine.stop()
   assert.equal(w.clock.timers.size, 0, 'stop clears every timer')
@@ -1308,5 +1310,164 @@ test('LinuxLocal Intel DRM: multi-tile i915, legacy gt_rc6_residency_ms, xe driv
     assert.equal(s2.metrics.gpu?.freqMhz, 1950)
   } finally {
     rmSync(r3, { recursive: true, force: true })
+  }
+})
+
+test('remote SSH RTT deducts remote script execution time (exect/execms/execup), clamps to >= 1ms, handles null remoteExecMs, and refreshes staticInfo on reboot', async () => {
+  const clock = new Clock()
+  const local = new FakeLocal(clock)
+  const scripts: string[] = []
+  const responses: { stdout: string; ms: number }[] = [
+    // Tick 1: primary Linux @@exect path with 0.3s sleep included (343ms) -> rttMs = 355 - 343 = 12ms, sampleMs = 355 - 300 = 55ms
+    {
+      ms: 355,
+      stdout: `@@uname\nLinux x86_64\n@@osrelease\nNAME="Ubuntu"\nVERSION_ID="26.04"\n@@kver\n6.19.0\n@@hostname\nubuntu-lan\n@@cpuinfo\nmodel name : Intel Core Ultra 7\n@@nproc\n16\n@@stat\ncpu 100 0 100 800 0 0 0 0\n@@stat2\ncpu 200 0 150 900 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 50000000 kB\n@@uptime\n5000.00 10000.00\n@@exect\n1798233833.694120000 1798233834.037450000\n@@end\n`
+    },
+    // Tick 2: steady-state primary Linux @@exect (43ms across second boundary) omits static sections; out.ms=55 -> rttMs=12, sampleMs=55
+    {
+      ms: 55,
+      stdout: `@@uname\nLinux x86_64\n@@stat\ncpu 300 0 200 1200 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 49000000 kB\n@@uptime\n5015.00 10100.00\n@@exect\n1798233833.994120000 1798233834.037450000\n@@end\n`
+    },
+    // Tick 3: clock jitter (execms > out.ms) clamps rttMs to 1ms
+    {
+      ms: 45,
+      stdout: `@@uname\nLinux x86_64\n@@stat\ncpu 400 0 250 1500 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 49000000 kB\n@@uptime\n5030.00 10200.00\n@@execms\n50\n@@end\n`
+    },
+    // Tick 4: BusyBox /proc/uptime execup fallback (40ms) + remote reboot (uptime 12.00 < 5030)
+    {
+      ms: 53,
+      stdout: `@@uname\nLinux x86_64\n@@stat\ncpu 50 0 10 400 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 55000000 kB\n@@uptime\n12.00 80.00\n@@execup\n12.00 12.04\n@@end\n`
+    },
+    // Tick 5: post-reboot automatically requests staticInfo again
+    {
+      ms: 50,
+      stdout: `@@uname\nLinux x86_64\n@@osrelease\nNAME="Ubuntu"\nVERSION_ID="26.10"\n@@kver\n6.20.0\n@@hostname\nubuntu-lan\n@@cpuinfo\nmodel name : Intel Core Ultra 7\n@@nproc\n16\n@@stat\ncpu 150 0 20 800 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 55000000 kB\n@@uptime\n27.00 160.00\n@@execms\n38\n@@end\n`
+    },
+    // Tick 6: missing remote timing (remoteExecMs == null, e.g. Darwin / fallback) -> sampleMs=null, rttMs=out.ms
+    {
+      ms: 182,
+      stdout: `@@uname\nLinux x86_64\n@@stat\ncpu 250 0 30 900 0 0 0 0\n@@meminfo\nMemTotal: 64000000 kB\nMemAvailable: 55000000 kB\n@@uptime\n42.00 240.00\n@@end\n`
+    }
+  ]
+
+  const transport: Transport = {
+    measureRtt: true,
+    async exec(script: string): Promise<ExecResult> {
+      scripts.push(script)
+      const next = responses.shift() ?? responses[0]
+      return { code: 0, stdout: next.stdout, stderr: '', timedOut: false, ms: next.ms, missing: false }
+    },
+    async close() {}
+  }
+
+  const engine = new Engine({
+    version: '0.1.2',
+    now: () => clock.t,
+    setTimer: clock.set,
+    clearTimer: clock.clear,
+    log: () => {},
+    storageGet: async () => null,
+    storageSet: async () => {},
+    settingsGet: async () => undefined,
+    settingsSet: async () => {},
+    listWorkspaces: async () => [ws('u1', 'ssh:ubuntu-lan')],
+    listAgents: async () => [],
+    focusedWorkspace: async () => null,
+    notify: async () => {},
+    statusBarUpdate: async () => true,
+    post: () => {},
+    local: async () => local,
+    wslDistros: async () => [],
+    orcaDiscovery: async () => ({ localName: null, environments: [], sshHosts: [] }),
+    sshConfigAliases: async () => [],
+    remote: () => new RemoteCollector(transport),
+    basic: async () => ({ ok: false, message: 'unused' })
+  })
+
+  await engine.start()
+  engine.panelEnter('p1')
+  const host = () => engine.snapshot().hosts.find((h) => h.id === 'ssh:ubuntu-lan')!
+
+  // Tick 1 (@@exect + hadSleep)
+  await clock.advance(200)
+  assert.equal(scripts.length, 1)
+  assert.ok(scripts[0].includes('s osrelease'), 'tick 1 requests staticInfo')
+  assert.equal(host().metrics?.rttMs, 12, 'tick 1 deducts @@exect (including 0.3s sleep) without double subtraction')
+  assert.equal(host().metrics?.sampleMs, 55, 'tick 1 sampleMs excludes artificial 0.3s sleep')
+  assert.equal(host().info?.osLabel, 'Ubuntu 26.04')
+  assert.equal(host().info?.cores, 16)
+
+  // Tick 2 (steady-state @@exect)
+  engine.sampleNow(['ssh:ubuntu-lan'])
+  await clock.advance(200)
+  assert.equal(scripts.length, 2)
+  assert.ok(!scripts[1].includes('s osrelease'), 'tick 2 skips static host metadata')
+  assert.equal(host().metrics?.rttMs, 12, 'steady-state @@exect computes 55 - 43 = 12 ms')
+  assert.equal(host().metrics?.sampleMs, 55)
+  assert.equal(host().info?.osLabel, 'Ubuntu 26.04', 'cached osLabel preserved on steady-state tick')
+  assert.equal(host().info?.cpuModel, 'Intel Core Ultra 7')
+  assert.equal(host().info?.hostname, 'ubuntu-lan')
+
+  // Tick 3 (clock jitter lower bound)
+  engine.sampleNow(['ssh:ubuntu-lan'])
+  await clock.advance(200)
+  assert.equal(host().metrics?.rttMs, 1, 'clamped to 1 ms lower bound when remoteExecMs >= out.ms')
+  assert.equal(host().metrics?.sampleMs, 45)
+
+  // Tick 4 (execup fallback + remote reboot detected)
+  engine.sampleNow(['ssh:ubuntu-lan'])
+  await clock.advance(200)
+  assert.equal(host().metrics?.rttMs, 13, 'BusyBox execup fallback computes 53 - 40 = 13 ms')
+  assert.equal(host().metrics?.sampleMs, 53)
+
+  // Tick 5 (post-reboot refreshes staticInfo)
+  engine.sampleNow(['ssh:ubuntu-lan'])
+  await clock.advance(200)
+  assert.equal(scripts.length, 5)
+  assert.ok(scripts[4].includes('s osrelease'), 'post-reboot tick automatically re-queries staticInfo')
+  assert.equal(host().info?.osLabel, 'Ubuntu 26.10')
+  assert.equal(host().metrics?.rttMs, 12)
+
+  // Tick 6 (remoteExecMs == null fallback)
+  engine.sampleNow(['ssh:ubuntu-lan'])
+  await clock.advance(200)
+  assert.equal(host().metrics?.rttMs, 182, 'without remoteExecMs, rttMs falls back to end-to-end sample duration')
+  assert.equal(host().metrics?.sampleMs, null, 'without remoteExecMs, sampleMs stays null so UI does not mislabel total sample as RTT')
+
+  await engine.stop()
+})
+
+test('sshTimingTitle: distinguishes deducted RTT + sample duration from fallback total sample duration', () => {
+  const prevLocale = panelState.locale
+  const makeHost = (rttMs: number | null, sampleMs?: number | null): HostView => ({
+    id: 'ssh:box',
+    kind: 'ssh',
+    name: 'box',
+    status: 'full',
+    caps: defaultCaps('ssh'),
+    info: null,
+    metrics: metrics({ rttMs, ...(sampleMs !== undefined ? { sampleMs } : {}) }),
+    lastSeen: 1,
+    error: null,
+    retryInSec: null,
+    agents: [],
+    workspaces: [],
+    period: 15,
+    custom: false,
+    sshHost: 'box'
+  })
+  try {
+    panelState.locale = 'zh-CN'
+    assert.equal(sshTimingTitle(makeHost(12, 55)), 'SSH 往返 12 ms · 采样 55 ms')
+    assert.equal(sshTimingTitle(makeHost(182, null)), 'SSH 采样 182 ms')
+    assert.equal(sshTimingTitle(makeHost(182)), 'SSH 采样 182 ms')
+    assert.equal(sshTimingTitle(makeHost(null, null)), '')
+
+    panelState.locale = 'en-US'
+    assert.equal(sshTimingTitle(makeHost(12, 55)), 'SSH RTT 12 ms · Sample 55 ms')
+    assert.equal(sshTimingTitle(makeHost(182, null)), 'SSH sample 182 ms')
+    assert.equal(sshTimingTitle(makeHost(null, null)), '')
+  } finally {
+    panelState.locale = prevLocale
   }
 })

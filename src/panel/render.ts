@@ -300,13 +300,24 @@ function hostBadge(h: HostView, skipDown = false): string {
   return ''
 }
 
+export function sshTimingTitle(h: HostView): string {
+  const rtt = h.metrics?.rttMs
+  if (rtt == null) return ''
+  const r = Math.round(rtt)
+  const sample = h.metrics?.sampleMs
+  if (sample == null) return L(`SSH 采样 ${r} ms`, `SSH sample ${r} ms`)
+  const s = Math.round(sample)
+  return L(`SSH 往返 ${r} ms · 采样 ${s} ms`, `SSH RTT ${r} ms · Sample ${s} ms`)
+}
+
 function overviewRightPill(h: HostView): string {
   if (h.status === 'offline') return `<span class="dm-pill crit">${L('离线', 'Offline')}</span>`
   if (h.status === 'auth') return `<span class="dm-pill crit">${L('鉴权失败', 'Auth failed')}</span>`
   if (h.status === 'probing') return `<span class="dm-pill">${L('探测中', 'Probing')}</span>`
   const rtt = h.metrics?.rttMs
   if (isSshTransport(h)) {
-    return `<span class="dm-pill" data-transport="ssh">${rtt != null ? `SSH · ${Math.round(rtt)} ms` : 'SSH'}</span>`
+    const tip = sshTimingTitle(h)
+    return `<span class="dm-pill" data-transport="ssh"${tip ? ` title="${esc(tip)}"` : ''}>${rtt != null ? `SSH · ${Math.round(rtt)} ms` : 'SSH'}</span>`
   }
   if (h.caps.transport === 'orca-basic' || h.status === 'basic') {
     const lbl = L('基础', 'Basic')
@@ -339,7 +350,9 @@ function detailSpecLine(h: HostView): string {
   if (info?.cores) spec.push(esc(L(`${info.cores} 核`, `${info.cores} cores`)))
   if (memTotalG(h)) spec.push(`${Math.round(memTotalG(h))}G`)
   if (isSshTransport(h)) {
-    spec.push(live && h.metrics?.rttMs != null ? `SSH ${Math.round(h.metrics.rttMs)} ms` : 'SSH')
+    const tip = live ? sshTimingTitle(h) : ''
+    const lbl = live && h.metrics?.rttMs != null ? `SSH ${Math.round(h.metrics.rttMs)} ms` : 'SSH'
+    spec.push(tip ? `<span title="${esc(tip)}">${lbl}</span>` : lbl)
   } else if (h.caps.transport === 'orca-basic' || h.status === 'basic') {
     const lbl = L('基础', 'Basic')
     spec.push(live && h.metrics?.rttMs != null ? `${lbl} ${Math.round(h.metrics.rttMs)} ms` : lbl)

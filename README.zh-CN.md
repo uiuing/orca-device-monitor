@@ -2,7 +2,7 @@
 
 # Vitals for Orca
 
-面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.1`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
+面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.2`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
 
 ![Vitals for Orca](assets/cover.png)
 
