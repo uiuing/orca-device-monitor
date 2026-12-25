@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { track } from '../exec.ts'
 
-export const PS_UTF8 = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ProgressPreference='SilentlyContinue'"
+export const PS_UTF8 = "try { [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false) } catch {}; $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ProgressPreference='SilentlyContinue'"
 
 export const PS_IDLE_MS = 45_000
 export const MAX_PS_BUFFER_BYTES = 4 * 1024 * 1024

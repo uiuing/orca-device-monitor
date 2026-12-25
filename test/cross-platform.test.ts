@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { LinuxLocal } from '../src/worker/collectors/local-linux.ts'
-import { PowerShellHelper } from '../src/worker/collectors/ps-helper.ts'
+import { PowerShellHelper, PS_UTF8 } from '../src/worker/collectors/ps-helper.ts'
 import {
   metricsFromSections, metricsFromWinJson, parseSections, persistentDarwinTickCommand,
   persistentLinuxTickCommand, persistentSessionInitScript, remoteSampleScript
@@ -99,7 +99,11 @@ test('Linux without working awk, df -l, timeout or date %N keeps local disks, CP
     put('proc/stat', 'cpu 100 0 100 1000')
     put('proc/uptime', '100.02 200.03')
     put('proc/meminfo', 'MemTotal: 8000000 kB\nMemAvailable: 4000000 kB')
-    put('proc/mounts', '/dev/sdb /data\\040disk ext4 rw 0 0\nserver:/share /mnt nfs rw 0 0')
+    put('proc/mounts', [
+      '/dev/sdb /data\\040disk ext4 rw 0 0',
+      'server:/share /mnt nfs rw 0 0',
+      ...['proc', 'sys', 'dev', 'run', 'snap', 'boot', 'boot/efi'].map((m) => `/dev/sda /${m} ext4 rw 0 0`)
+    ].join('\n'))
     put('sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us', '50000')
     put('sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us', '100000')
     put('sys/fs/cgroup/cpu,cpuacct/cpuacct.usage', '1000000000')
@@ -115,8 +119,13 @@ echo 'Filesystem ...
 `
     const o = { first: false, staticInfo: false, wantNetwork: false, nvidia: true }
     for (const sample of [remoteSampleScript(o), persistentSessionInitScript() + persistentLinuxTickCommand(o)]) {
+      const script = sample.replaceAll('/proc/', root + '/proc/').replaceAll('/sys/', root + '/sys/') + '\n'
+      const missing = spawnSync('sh', ['-s'], { input: pre + script.replaceAll('/proc/mounts', '/proc/no-mounts'), encoding: 'utf8' })
+      assert.equal(missing.status, 0, missing.stderr)
+      assert.doesNotMatch(missing.stderr, /no-mounts/)
+      assert.equal(parseSections(missing.stdout).get('df'), '')
       for (const awk of ['', 'awk() { return 1; }\n']) {
-        const input = pre + awk + sample.replaceAll('/proc/', root + '/proc/').replaceAll('/sys/', root + '/sys/') + '\n'
+        const input = pre + awk + script
         const r = spawnSync('sh', ['-s'], { input, encoding: 'utf8' })
         assert.equal(r.status, 0, r.stderr)
         const sections = parseSections(r.stdout)
@@ -143,10 +152,11 @@ echo 'Filesystem ...
 })
 
 test('PowerShell UTF-8 framing, empty battery, pending shutdown and localized process names', async () => {
+  assert.match(PS_UTF8, /^try \{ \[Console\]::OutputEncoding=.*? \} catch \{\}; \$OutputEncoding=\[System\.Text\.UTF8Encoding\]::new\(\$false\)/)
   const helper = new PowerShellHelper(process.execPath, ['-e', `
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const marker=line.match(/@@devmon-\\d+@@/)
-      if(marker && /OutputEncoding=.*UTF8Encoding/.test(line) && !line.includes('WAIT'))
+      if(marker && line.startsWith(${JSON.stringify(PS_UTF8)}) && !line.includes('WAIT'))
         process.stdout.write('\\ufeff{"Id":2,"ProcessName":"应用程序"}\\r\\n'+marker[0]+'\\r\\n')
     })
   `])
@@ -185,10 +195,13 @@ if (shell !== 'pwsh') {
   process.exit(1)
 }
 const script = Buffer.from(args.at(-1), 'base64').toString('utf16le')
-if (!script.includes('OutputEncoding') || !script.includes('UTF8Encoding')) process.exit(2)
+if (!script.startsWith(${JSON.stringify(PS_UTF8)})) process.exit(2)
 console.log(JSON.stringify({host:'主机', osVer:'10.0.22631', memTotal:4096, memFree:1024, batt:[], cpu:15, arch:'ARM64'}))
 `, { mode: 0o700 })
     process.env.PATH = root + ':' + path
+    const short = await transport.execPowerShell('Get-Process', 999)
+    assert.equal(short.code, 1)
+    assert.equal(readFileSync(log, 'utf8').trim(), 'powershell')
     const collector = new RemoteCollector(transport)
     for (const now of [1000, 6000]) {
       const sample = await collector.sample(now)
@@ -197,7 +210,7 @@ console.log(JSON.stringify({host:'主机', osVer:'10.0.22631', memTotal:4096, me
       assert.equal(sample.result.caps.arch, 'arm64')
       assert.equal(sample.result.metrics.battery, null)
     }
-    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['sh', 'powershell', 'pwsh', 'pwsh'])
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['powershell', 'sh', 'powershell', 'pwsh', 'pwsh'])
   } finally {
     process.env.PATH = path
     await transport.close()

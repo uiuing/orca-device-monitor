@@ -90,10 +90,10 @@ export interface ScriptOptions {
 }
 
 const LINUX_DF_MOUNTS = `set --
-while read -r d m f rest; do
+[ -r /proc/mounts ] && while read -r d m f rest; do
 case "$d:$f" in /dev/loop*:*) continue ;; /dev/*:*|*:zfs|*:btrfs) ;; *) continue ;; esac
 case "$f" in squashfs|overlay*|nfs*|cifs|smb*|fuse*|9p|virtiofs|iso9660|udf|erofs|cramfs) continue ;; esac
-case "$m" in /proc/*|/sys/*|/dev/*|/run/*|/snap/*|/boot/*) continue ;; /*) set -- "$@" "$(printf '%b' "$m")" ;; esac
+case "$m" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/snap|/snap/*|/boot|/boot/*) continue ;; /*) set -- "$@" "$(printf '%b' "$m")" ;; esac
 done </proc/mounts
 [ "$#" -gt 0 ] && df -kP "$@" 2>/dev/null`
 
@@ -180,7 +180,7 @@ _dp=$(readlink -f "$d/device" 2>/dev/null); _bn=\${_dp##*/}
 case "$_bn" in nvme[0-9]*|sd[a-z]*|hd[a-z]*|vd[a-z]*|mmcblk[0-9]*) bdev="$_bn" ;; *) for _bd in "$d"/device/block/*; do [ -e "$_bd" ]&&{ bdev=\${_bd##*/}; break; }; done ;; esac ;; esac
 for f in "$d"/temp*_input; do
 [ -r "$f" ]||continue; rf "\${f%_input}_label"; l=$_v; rf "$f"
-[ -n "$bdev" ]&&printf '%s|%s|%s|%s|%s\\n' "\${d##*/}" "$n" "$l" "$_v" "$bdev"||printf '%s|%s|%s|%s\\n' "\${d##*/}" "$n" "$l" "$_v"
+printf '%s\\n' "\${d##*/}|$n|$l|$_v\${bdev:+|$bdev}"
 done
 done
 s thermal

@@ -270,7 +270,7 @@ export class SshTransport implements Transport {
     const runShell = (shell: string, timeoutMs: number) => run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '--', this.dest, shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeoutMs })
     const result = await runShell(this.winShell, timeoutMs)
     if (this.winShell === 'powershell' && (result.code === 1 || result.code === 127 || result.code === 9009)
-      && !result.stdout.trim() && !result.timedOut && !AUTH_RE.test(result.stderr) && result.ms < timeoutMs) {
+      && !result.stdout.trim() && !result.timedOut && !AUTH_RE.test(result.stderr) && timeoutMs - result.ms >= 1000) {
       const fallback = await runShell('pwsh', timeoutMs - result.ms)
       if (fallback.code === 0) {
         this.winShell = 'pwsh'

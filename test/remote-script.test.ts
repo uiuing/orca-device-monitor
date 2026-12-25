@@ -480,6 +480,7 @@ test('remote Linux hwmon + thermal POSIX shell block: skips redundant thermal_zo
     writeFileSync(join(dir1, 'hwmon/hwmon0/temp1_label'), 'Package id 0')
     writeFileSync(join(dir1, 'hwmon/hwmon0/temp1_input'), '42000')
     mkdirSync(join(dir1, 'hwmon/hwmon1'), { recursive: true })
+    mkdirSync(join(dir1, 'hwmon/hwmon1/device/block/nvme0n1'), { recursive: true })
     writeFileSync(join(dir1, 'hwmon/hwmon1/name'), 'nvme\n')
     writeFileSync(join(dir1, 'hwmon/hwmon1/temp1_label'), 'Composite\n')
     writeFileSync(join(dir1, 'hwmon/hwmon1/temp1_input'), '35000\n')
@@ -495,8 +496,8 @@ test('remote Linux hwmon + thermal POSIX shell block: skips redundant thermal_zo
     writeFileSync(join(dir1, 'thermal/thermal_zone2/temp'), '51000\n')
 
     const sec = runOnMockSys(dir1)
-    assert.match(sec.get('hwmon') ?? '', /hwmon0\|coretemp\|Package id 0\|42000/)
-    assert.match(sec.get('hwmon') ?? '', /hwmon1\|nvme\|Composite\|35000/)
+    assert.match(sec.get('hwmon') ?? '', /^hwmon0\|coretemp\|Package id 0\|42000$/m)
+    assert.match(sec.get('hwmon') ?? '', /^hwmon1\|nvme\|Composite\|35000\|nvme0n1$/m)
     assert.equal(sec.get('thermal'), 'gpu-thermal|51000', 'skips acpitz/iwlwifi while preserving non-CPU gpu-thermal')
   } finally {
     rmSync(dir1, { recursive: true, force: true })
