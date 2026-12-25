@@ -384,7 +384,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         check(p.lang === locale, `${tag}: lang follows orca.locale (${p.lang})`)
         check(p.keyframes === 0 && p.infinite === 0 && p.pcs === 0 && p.animations === 0, `${tag}: zero keyframes / infinite / prefers-color-scheme / animations`)
         check(p.footH === 27, `${tag}: footer is 27px (${p.footH})`)
-        check(p.footText.includes('v0.1.3') && p.star, `${tag}: footer shows v0.1.3 and star`)
+        check(p.footText.includes('v0.1.4') && p.star, `${tag}: footer shows v0.1.4 and star`)
         check(!p.banned.length, `${tag}: banned wording ${p.banned.join(',')}`)
         check(p.sparks >= 2, `${tag}: dynamic tiles render sparklines`)
         check(p.yAxisClutter === 0, `${tag}: zero Y-axis numeric clutter inside sparklines`)

@@ -488,7 +488,7 @@ test('Engine: zero-idle when no UI, no resetDeltas on panel open, priority queue
   }
 
   const deps: Deps = {
-    version: '0.1.3-test',
+    version: '0.1.4-test',
     now: () => clock.now(),
     setTimer: (fn, ms) => clock.setTimer(fn, ms),
     clearTimer: (t) => clock.clearTimer(t),
@@ -643,7 +643,7 @@ test('Engine: priority queue dequeues tracked/stage before online and offline re
   }))
 
   const deps: Deps = {
-    version: '0.1.3-test',
+    version: '0.1.4-test',
     now: () => clock.now(),
     setTimer: (fn, ms) => clock.setTimer(fn, ms),
     clearTimer: (t) => clock.clearTimer(t),

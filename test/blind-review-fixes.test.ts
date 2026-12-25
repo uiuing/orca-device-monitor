@@ -338,7 +338,7 @@ test('[P2-1, P2-2, P2-6] Deferred refreshOrca when UI inactive, unsigned macOS C
     async close() {}
   }
   const deps: Deps = {
-    version: '0.1.3',
+    version: '0.1.4',
     now: () => 1000,
     setTimer: (fn) => {
       const id = ++tid

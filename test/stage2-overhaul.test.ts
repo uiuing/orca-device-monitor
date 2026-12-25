@@ -127,7 +127,7 @@ test('Engine.onSettingsChanged syncs lastSynced values so subsequent unrelated s
   }
 
   const deps: Deps = {
-    version: '0.1.3',
+    version: '0.1.4',
     now: () => 1000,
     setTimer: () => 1,
     clearTimer: () => undefined,

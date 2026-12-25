@@ -2,7 +2,7 @@
 
 # Vitals for Orca
 
-面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.3`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
+面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.4`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
 
 ![Vitals for Orca](assets/cover.png)
 
@@ -72,6 +72,7 @@ https://github.com/uiuing/orca-device-monitor
 - **官方 Orca 焦点追踪、主机发现与按需诊断**
   - **只读 SQLite 焦点追踪**：`src/worker/orca-focus.ts` 使用 Node 内置 `node:sqlite` 以只读模式读取 `$ORCA_USER_DATA_PATH/profiles/*/profile-state.db`（及各平台默认路径），结合 WAL 感知 mtime 缓存（未变更时 `0` 次查询），按 `workspaceSession.activeWorkspaceExecutionHostId` > `ui.workspaceHostScope` > 本地 `workspace.readContext` > 活跃 Agent 主机 > `'local'` 精确解析焦点设备。
   - **配对主机基础模式与 SSH 一键升级**：通过 Orca CLI 自动发现已配对 Orca 服务器，默认以基础模式（`orca diagnostics memory --json`）立即在线，并支持在面板内绑定 `~/.ssh/config` 别名一键升级为完整监控；不会将未绑定的 `~/.ssh/config` 别名擅自塞入默认总览。
+  - **常驻 SSH 采集**每个会话只加载一次 Linux 或 macOS 探针。远程 Mac 支持 `zsh/datetime` 时直接用内建时钟计时，老系统可回退到 POSIX `sh`。缺少 Python 时由 `ps` 和 JXA 接手。Linux 缺少 `awk` 或 `df -l` 时仍可采集本地磁盘。Windows 使用 UTF-8 读取 PowerShell 输出，无法枚举固定盘时只检查系统盘。
   - **零空转分层调度与常驻 SSH 会话池**：提供 **标准 15s**（默认）、**省电 60s** 与 **实时 5s**（5 分钟后、拔电转电池或关闭面板 2 分钟后自动回落至标准 15s）；面板与状态栏均关闭时彻底零空转；远程主机使用常驻 `ssh -T` 会话池（保留 ControlMaster 兜底，并兼容远程 Windows OpenSSH PowerShell），按优先级出队且并发上限 `≤4`；前端支持按主机增量 DOM 更新、rAF 曲线悬停节流、JSON 配置导出/导入（跨机自动按主机名/SSH 别名重绑）及休眠唤醒恢复。
   - **详情页按需单项诊断**：`Processes`（内置 16×16 SVG 进程图标）、`Disk`、`Cores`、`Sensors` 四枚诊断标签保持单开互斥，仅在展开时按需采集，折叠或返回总览后立即停止；详情页仅在存在活跃（`working` / `waiting` / `blocked`）Agent 时显示 Agents 区块。
 

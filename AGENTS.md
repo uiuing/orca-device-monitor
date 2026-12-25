@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Repository guide for `orca-device-monitor` (Orca plugin `Vitals`, `id: device-monitor`, `v0.1.3`).
+Repository guide for `orca-device-monitor` (Orca plugin `Vitals`, `id: device-monitor`, `v0.1.4`).
 
 ## Layout
 

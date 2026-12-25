@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Vitals for Orca
 
-A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.3`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
+A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.4`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
 
 ![Vitals for Orca](assets/cover.png)
 
@@ -72,6 +72,7 @@ https://github.com/uiuing/orca-device-monitor
 - **Official Orca Focus Tracking, Discovery & On-Demand Diagnostics**
   - **Read-only SQLite focus tracking**: `src/worker/orca-focus.ts` reads `$ORCA_USER_DATA_PATH/profiles/*/profile-state.db` (and platform default Orca data paths) strictly read-only via Node's built-in `node:sqlite` with WAL-aware mtime caching (`0` queries when unchanged), prioritizing `workspaceSession.activeWorkspaceExecutionHostId` > `ui.workspaceHostScope` > local `workspace.readContext` > active agent host > `'local'`.
   - **Paired servers & SSH upgrade**: discovers paired Orca servers via the Orca CLI (online immediately in Basic Mode via `orca diagnostics memory --json`) with inline one-click `~/.ssh/config` binding for full telemetry — without auto-adding unbound `~/.ssh/config` aliases to the default overview.
+  - **Persistent SSH sampling** loads the Linux or macOS probes once per session. On macOS, Vitals uses `zsh/datetime` when available to measure remote execution without launching a timer process. Older Macs keep using POSIX `sh`, with `ps` and JXA available when Python is missing. Linux can collect local disks without `awk` or `df -l`. Windows uses UTF-8 for PowerShell output and limits local disk checks to the system drive if fixed-drive discovery fails.
   - **Low-power scheduling & persistent SSH pool**: **Standard 15s** (default), **Eco 60s**, and **Live 5s** (auto-reverts to Standard after 5 minutes, on battery unplug, or 2 minutes after panel close), with true zero-idle pause when both panel and status bar are inactive, a pooled persistent `ssh -T` session layer (with ControlMaster fallback and remote Windows OpenSSH PowerShell support), priority-queued concurrency cap (`≤4`), incremental per-host Overview DOM patching, JSON config export/import with cross-machine host rebinding, and sleep/wake recovery.
   - **On-demand Detail diagnostics**: four single-open host chips (`Processes` with inline 16×16 SVG process emblems, `Disk`, `Cores`, `Sensors`) collect only while expanded and stop immediately on collapse or return to Overview. The Agents section lists only active (`working` / `waiting` / `blocked`) agents and is omitted when none are active.
 

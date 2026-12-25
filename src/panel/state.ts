@@ -75,7 +75,7 @@ export interface State {
 
 export const S: State = {
   ready: false,
-  version: '0.1.3',
+  version: '0.1.4',
   repository: 'https://github.com/uiuing/orca-device-monitor',
   locale: 'en-US',
   localeConfirmed: false,
