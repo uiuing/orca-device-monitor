@@ -212,7 +212,7 @@ async function world(
     logs: []
   } as unknown as World
   const deps: Deps = {
-    version: '0.1.2',
+    version: '0.1.3',
     now: () => clock.t,
     setTimer: clock.set,
     clearTimer: clock.clear,
@@ -571,7 +571,7 @@ test('discovery: this machine, SSH hosts of workspaces and paired servers in bas
   assert.equal(gpu.status, 'basic')
   assert.equal(gpu.metrics?.cpu, null, 'basic mode has no CPU number')
   assert.equal(s.hosts[0].agents.length, 1, 'agents of the active local workspace')
-  assert.equal(s.version, '0.1.2')
+  assert.equal(s.version, '0.1.3')
   assert.equal(s.repository, 'https://github.com/uiuing/orca-device-monitor')
   await w.engine.stop()
   assert.equal(w.clock.timers.size, 0, 'stop clears every timer')
@@ -1367,7 +1367,7 @@ test('remote SSH RTT deducts remote script execution time (exect/execms/execup),
   }
 
   const engine = new Engine({
-    version: '0.1.2',
+    version: '0.1.3',
     now: () => clock.t,
     setTimer: clock.set,
     clearTimer: clock.clear,

@@ -47,6 +47,7 @@ export interface Ui {
   probing: boolean
   toast: string | null
   notice: { t: string; kind: 'warn' | 'info' } | null
+  configMsg: { t: string; ok: boolean } | null
   width: number
 }
 
@@ -74,7 +75,7 @@ export interface State {
 
 export const S: State = {
   ready: false,
-  version: '0.1.2',
+  version: '0.1.3',
   repository: 'https://github.com/uiuing/orca-device-monitor',
   locale: 'en-US',
   localeConfirmed: false,
@@ -108,6 +109,7 @@ export const S: State = {
     probing: false,
     toast: null,
     notice: null,
+    configMsg: null,
     width: 360
   }
 }

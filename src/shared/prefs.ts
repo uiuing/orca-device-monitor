@@ -293,3 +293,148 @@ export function setPath(prefs: Prefs, path: string, value: unknown): Prefs {
   o[keys[keys.length - 1]] = value
   return normalizePrefs(copy)
 }
+
+export interface HostIdentityHint {
+  name?: string
+  hostname?: string
+  sshHost?: string
+}
+
+export interface ExportedPrefsEnvelope {
+  schema: 'vitals.prefs.v1'
+  exportedAt: string
+  prefs: Prefs
+  hostHints: Record<string, HostIdentityHint>
+}
+
+export interface HostIdentityLike {
+  id: string
+  name: string
+  sshHost?: string | null
+  info?: { hostname?: string } | null
+}
+
+const MAX_IMPORT_BYTES = 512 * 1024
+
+/** Serializes preferences plus lightweight host identity hints for cross-machine rebinding. */
+export function exportPrefsJson(prefs: Prefs, hosts: readonly HostIdentityLike[], now = Date.now()): string {
+  const hostHints: Record<string, HostIdentityHint> = {}
+  for (const h of hosts) {
+    if (!h.id || h.id === 'local') continue
+    const hint: HostIdentityHint = {}
+    if (h.name) hint.name = h.name
+    if (h.info?.hostname) hint.hostname = h.info.hostname
+    if (h.sshHost) hint.sshHost = h.sshHost
+    else if (h.id.startsWith('ssh:')) hint.sshHost = h.id.slice(4)
+    if (hint.name || hint.hostname || hint.sshHost) hostHints[h.id] = hint
+  }
+  const envelope: ExportedPrefsEnvelope = {
+    schema: 'vitals.prefs.v1',
+    exportedAt: new Date(now).toISOString(),
+    prefs: normalizePrefs(prefs),
+    hostHints
+  }
+  return JSON.stringify(envelope, null, 2)
+}
+
+export type ImportPrefsResult =
+  | { ok: true; prefs: Prefs; reboundCount: number }
+  | { ok: false; error: 'too_large' | 'invalid_json' | 'invalid_format' }
+
+const PREF_TOP_KEYS = ['power', 'alerts', 'view', 'metrics', 'statusBar', 'hosts', 'display'] as const
+
+/**
+ * Parses and normalizes an exported Vitals JSON config (supports both `vitals.prefs.v1`
+ * envelopes and raw prefs JSON). Rebinds cross-machine host IDs (`overrides`, `order`,
+ * `pinnedIds`, `hiddenIds`, `statusBar.pinnedHostId`) using secondary hostname / SSH alias keys.
+ */
+export function importPrefsJson(rawJson: string, currentHosts: readonly HostIdentityLike[]): ImportPrefsResult {
+  if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > MAX_IMPORT_BYTES) {
+    return { ok: false, error: rawJson.length > MAX_IMPORT_BYTES ? 'too_large' : 'invalid_json' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return { ok: false, error: 'invalid_json' }
+  }
+  if (!isObj(parsed)) return { ok: false, error: 'invalid_format' }
+
+  let rawPrefs: unknown
+  let rawHints: Obj = {}
+  if (parsed.schema === 'vitals.prefs.v1') {
+    if (!isObj(parsed.prefs)) return { ok: false, error: 'invalid_format' }
+    rawPrefs = parsed.prefs
+    if (isObj(parsed.hostHints)) rawHints = parsed.hostHints
+  } else if (PREF_TOP_KEYS.some((k) => k in parsed)) {
+    rawPrefs = parsed
+  } else {
+    return { ok: false, error: 'invalid_format' }
+  }
+
+  const base = normalizePrefs(rawPrefs)
+  const exactIds = new Set(currentHosts.map((h) => h.id))
+  const bySsh = new Map<string, string>()
+  const byHost = new Map<string, string>()
+  const byName = new Map<string, string>()
+  for (const h of currentHosts) {
+    if (!h.id || h.id === 'local') continue
+    if (h.sshHost) bySsh.set(h.sshHost.toLowerCase(), h.id)
+    if (h.id.startsWith('ssh:')) bySsh.set(h.id.slice(4).toLowerCase(), h.id)
+    if (h.info?.hostname) byHost.set(h.info.hostname.toLowerCase(), h.id)
+    if (h.name) byName.set(h.name.toLowerCase(), h.id)
+  }
+
+  const rebindMap = new Map<string, string>()
+  const resolveId = (oldId: string): string => {
+    if (!oldId || oldId === 'local' || oldId.startsWith('custom:') || exactIds.has(oldId)) return oldId
+    const cached = rebindMap.get(oldId)
+    if (cached) return cached
+    const hint = isObj(rawHints[oldId]) ? (rawHints[oldId] as HostIdentityHint) : undefined
+    const ov = base.hosts.overrides[oldId]
+    const sshCandidates = [ov?.sshHost, hint?.sshHost, oldId.startsWith('ssh:') ? oldId.slice(4) : undefined]
+    for (const s of sshCandidates) {
+      if (typeof s === 'string' && s.trim()) {
+        const hit = bySsh.get(s.trim().toLowerCase())
+        if (hit) {
+          rebindMap.set(oldId, hit)
+          return hit
+        }
+      }
+    }
+    const hostCandidates = [hint?.hostname, hint?.name, oldId.startsWith('runtime:') ? oldId.slice(8) : undefined]
+    for (const nm of hostCandidates) {
+      if (typeof nm === 'string' && nm.trim()) {
+        const low = nm.trim().toLowerCase()
+        const hit = byHost.get(low) ?? byName.get(low)
+        if (hit) {
+          rebindMap.set(oldId, hit)
+          return hit
+        }
+      }
+    }
+    return oldId
+  }
+
+  const nextOverrides: Record<string, HostOverride> = {}
+  for (const [id, ov] of Object.entries(base.hosts.overrides)) {
+    const target = resolveId(id)
+    if (!nextOverrides[target]) nextOverrides[target] = { ...ov }
+  }
+  const mapList = (list: string[]) => [...new Set(list.map(resolveId))]
+  const rebound: Prefs = normalizePrefs({
+    ...base,
+    statusBar: {
+      ...base.statusBar,
+      pinnedHostId: resolveId(base.statusBar.pinnedHostId)
+    },
+    hosts: {
+      ...base.hosts,
+      order: mapList(base.hosts.order),
+      pinnedIds: mapList(base.hosts.pinnedIds),
+      hiddenIds: mapList(base.hosts.hiddenIds),
+      overrides: nextOverrides
+    }
+  })
+  return { ok: true, prefs: rebound, reboundCount: rebindMap.size }
+}

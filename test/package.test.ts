@@ -32,7 +32,7 @@ function files(dir: string, out: string[] = []): string[] {
 test('manifest: Vitals branding, panel, two settings, one right-aligned status bar item, minimal capabilities', () => {
   assert.equal(manifest.id, 'device-monitor')
   assert.equal(manifest.name, 'Vitals')
-  assert.equal(manifest.version, '0.1.2')
+  assert.equal(manifest.version, '0.1.3')
   assert.equal(JSON.parse(read('package.json')).version, manifest.version)
   const [p] = manifest.contributes.panels
   assert.deepEqual([p.title, p.ui, p.whenHidden, p.entry], ['Vitals', 'html', 'close', 'dist/panel.html'])

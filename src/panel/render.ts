@@ -426,7 +426,7 @@ function batteryMetaText(b: NonNullable<HostView['metrics']>['battery']): string
 // ---------------------------------------------------------------------------------------------
 // Default Home: All-Devices Overview (strict dynamic vs static separation)
 
-function overviewCard(h: HostView): string {
+export function overviewCard(h: HostView): string {
   const m = h.metrics
   const ag = activeAgents(h)
   const focus = h.id === S.focusId
@@ -564,7 +564,7 @@ function overviewCard(h: HostView): string {
   </article>`
 }
 
-function overviewGroups(): { label: string | null; list: HostView[] }[] {
+export function overviewGroups(): { label: string | null; list: HostView[] }[] {
   const all = visible()
   if (all.length <= OVERVIEW_SEARCH_ABOVE) return [{ label: null, list: all }]
   const list = all.filter((h) => matches(h, S.ui.ovQuery))
@@ -754,11 +754,33 @@ export function detailDynInner(h: HostView): string {
         if (!parts.length) parts.push(esc(g.name))
         parts.push(`<b class="num">${Math.round(g.freqMhz)} MHz</b>`)
       }
+      const multiRows =
+        g.gpus && g.gpus.length > 1
+          ? `<div class="dm-mgpu" aria-label="${L('多卡明细', 'Per-GPU breakdown')}">${g.gpus
+              .map((d, idx) => {
+                const uStr = d.util != null ? `${Math.round(d.util)}%` : '—'
+                const vStr = d.vramTotalMiB
+                  ? `${f1((d.vramUsedMiB ?? 0) / 1024)}/${f1(d.vramTotalMiB / 1024)}G`
+                  : esc(d.name)
+                const tStr = d.tempC != null ? T(d.tempC) : '—'
+                const tSev = d.tempC != null ? tempSevOf('gpu', d.tempC, S.prefs) : 'ok'
+                const tip = [
+                  `GPU ${idx}`,
+                  d.name,
+                  d.powerW != null ? `${Math.round(d.powerW)}${d.powerMaxW ? `/${Math.round(d.powerMaxW)}` : ''}W` : ''
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                return `<div class="dm-mgpu-r num" title="${esc(tip)}"><span class="dm-mgpu-id">#${idx}</span><span class="dm-mgpu-u">${uStr}</span><span class="dm-mgpu-v">${vStr}</span><span class="dm-mgpu-t sev-${tSev}">${tStr}</span></div>`
+              })
+              .join('')}</div>`
+          : ''
       cards.push(`<div class="dm-dcard" data-k="gpu">
         <div class="dm-dcard-hd"><span class="dm-dcard-lb">${ic('gpu', 13)}GPU</span>${gpuTempPill(h)}</div>
         <div class="dm-dcard-val" data-spark-val="${esc(h.id)}:gpu">${sparkValInner(h, 'gpu', true)}</div>
         ${sparkWrap(h, 'gpu', true)}
         <div class="dm-dcard-sub">${parts.length ? parts.join(' · ') : esc(g.name)}</div>
+        ${multiRows}
       </div>`)
     }
   }
@@ -1115,13 +1137,19 @@ export function hostListInner(): string {
     .join('')
 }
 
-function sshCandidatesSection(): string {
+export function sshCandidatesSection(): string {
   const cands = unboundSshCandidates()
   if (!cands.length) return ''
   return `<div class="dw-sub">${L('发现 ~/.ssh/config 主机（点击添加监控）', 'Found in ~/.ssh/config (click to add)')}</div><div class="cand-chips">${cands
     .slice(0, 16)
     .map((c) => `<button class="chip" type="button" data-act="ssh-add-cand" data-v="${esc(c)}">${ic('plus', 11)}${esc(c)}</button>`)
     .join('')}</div>`
+}
+
+export function configMsgInner(): string {
+  const m = S.ui.configMsg
+  if (!m) return ''
+  return `<div class="dm-cfg-msg ${m.ok ? '' : 'err'}">${esc(m.t)}</div>`
 }
 
 export function drawerBody(): string {
@@ -1170,6 +1198,15 @@ export function drawerBody(): string {
         L('异常告警', 'Threshold alerts'),
         L('开启后高温或高占用时显示高亮，并在状态栏自动提示', 'Highlight high load or temps and auto-alert in the status bar')
       )}
+      <div class="fd">
+        <div class="fl"><b>${L('配置备份', 'Backup')}</b><small>${L('导出或导入 JSON 配置（跨机自动按主机名/SSH 匹配）', 'Export or import JSON (rebinds hosts across machines)')}</small></div>
+        <div class="dm-cfg-acts">
+          <button class="mini-btn" type="button" data-act="cfg-export">${L('导出', 'Export')}</button>
+          <button class="mini-btn" type="button" data-act="cfg-import">${L('导入', 'Import')}</button>
+        </div>
+        <input type="file" id="dm-import-file" accept=".json,application/json" hidden>
+        <div id="dm-cfg-msg" style="grid-column:1/-1">${configMsgInner()}</div>
+      </div>
     </div>
   </section>`
 
@@ -1234,7 +1271,7 @@ export function drawerBody(): string {
     <div class="dw-sec-h">${L('设备', 'Devices')}</div>
     ${hostSearch}
     <div class="dw-group"><div id="dm-hl">${hostListInner()}</div></div>
-    ${sshCandidatesSection()}
+    <div id="dm-ssh-cands">${sshCandidatesSection()}</div>
     <div class="dw-sub">${L('手动添加 SSH 主机', 'Add SSH host manually')}</div>
     <div class="addh"><input class="field-in" id="dm-add-a" placeholder="${L('别名', 'Alias')}" maxlength="24" aria-label="${L('别名', 'Alias')}"><input class="field-in" id="dm-add-s" placeholder="user@host" aria-label="SSH"><button class="mini-btn pri" type="button" data-act="host-add" aria-label="${L('添加', 'Add')}">${ic('plus', 12)}</button></div>
   </section>`

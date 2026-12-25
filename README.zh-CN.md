@@ -2,7 +2,7 @@
 
 # Vitals for Orca
 
-面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.2`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
+面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.3`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
 
 ![Vitals for Orca](assets/cover.png)
 
@@ -66,13 +66,13 @@ https://github.com/uiuing/orca-device-monitor
   - **平滑配置迁移**：偏好持久化在 `devmon.prefs.v6`，支持从 `devmon.prefs.v5`（保留原有设置并将 `alerts.enabled` 初始化为 `false`）及 `v4` / `v3` / `v2` / `v1`（保留自定义主机配置与温标单位）无损迁移。
 - **硬件归因真温 °C 与多厂商 GPU 监控**
   - 所有温度读数严格归因到 `'cpu' | 'gpu' | 'disk' | 'battery' | 'other'`，并按部件分别设定告警/严重阈值：CPU / GPU `[80, 92]°C`、磁盘 / NVMe `[60, 70]°C`、电池 `[40, 45]°C`；无真实数字传感器时不伪造文字热感档位。
-  - **macOS 免安装原生 IOHID + AppleSMC**：优先使用免密码 CLI 探针（`smctemp` / `macmon` / `osx-cpu-temp`），未安装时自动回退至单次原生 `IOKit.framework` 探测（`python3` ctypes 或 `/usr/bin/osascript -l JavaScript` JXA），一次同时采集 CPU Die、NAND/SSD、电池温度（过滤 `tcal` 校准项）及 AppleSMC GPU 温度（Apple Silicon `flt ` / Intel `sp78`）。
-  - **Linux `acpitz` 去噪**：`coretemp`、`k10temp`、`zenpower`、`cpu_thermal` 归因至 CPU，`nvme`（`Composite`）与 `drivetemp` 归因至磁盘，`BAT*` 归因至电池；泛用 `acpitz` 与 `thermal_zone` 仅在缺少专用 CPU 传感器时兜底。
-  - **多厂商 GPU 遥测**：支持 Apple Silicon（`IOAccelerator`）、Linux Intel DRM（`i915` / `xe` 核显）、NVIDIA（`nvidia-smi`，电池模式下自动休眠保护混合独显）及 AMD DRM（`gpu_busy_percent`）。
+  - **macOS 免安装原生 AppleSMC + IOHID**：优先使用免密码 CLI 探针（`smctemp` / `macmon` / `osx-cpu-temp`），未安装时自动启用按需常驻 `IOKit.framework` 辅助进程（`python3` ctypes，60s 空闲自动退出，并保留 JXA 兜底），动态枚举 AppleSMC `#KEY`（覆盖 CPU、GPU、NAND/SSD、电池）及 IOHID 传感器。当 Apple Silicon GPU 空闲 0% 硬件断电（Power Gating）时，克制展示淡色「休眠」占位，绝不造假旧温度或闪烁。
+  - **Linux `acpitz` 去噪与容器 cgroup**：`coretemp`、`k10temp`、`zenpower`、`cpu_thermal` 归因至 CPU，`nvme`（`Composite` 并按块设备映射）与 `drivetemp` 归因至磁盘，`BAT*` 归因至电池；存在专用 CPU 传感器时跳过慢速 `acpitz`/`iwlwifi`，每轮实时读取容器 cgroup v1/v2 的 CPU 与内存配额。
+  - **多厂商与多卡 GPU 遥测**：支持 Apple Silicon（`IOAccelerator`）、Linux Intel DRM（`i915` / `xe` 核显）、多卡 NVIDIA（`nvidia-smi`，详情页展示每卡明细并在电池模式下自动保护混合独显休眠）及 AMD DRM（`gpu_busy_percent`）。
 - **官方 Orca 焦点追踪、主机发现与按需诊断**
   - **只读 SQLite 焦点追踪**：`src/worker/orca-focus.ts` 使用 Node 内置 `node:sqlite` 以只读模式读取 `$ORCA_USER_DATA_PATH/profiles/*/profile-state.db`（及各平台默认路径），结合 WAL 感知 mtime 缓存（未变更时 `0` 次查询），按 `workspaceSession.activeWorkspaceExecutionHostId` > `ui.workspaceHostScope` > 本地 `workspace.readContext` > 活跃 Agent 主机 > `'local'` 精确解析焦点设备。
   - **配对主机基础模式与 SSH 一键升级**：通过 Orca CLI 自动发现已配对 Orca 服务器，默认以基础模式（`orca diagnostics memory --json`）立即在线，并支持在面板内绑定 `~/.ssh/config` 别名一键升级为完整监控；不会将未绑定的 `~/.ssh/config` 别名擅自塞入默认总览。
-  - **低功耗分层调度**：提供 **标准 15s**（默认）、**省电 60s** 与 **实时 5s**（5 分钟后、拔电转电池或关闭面板 2 分钟后自动回落至标准 15s）；Linux 本机快通道零子进程直读 `/proc` 与 `/sys`，远程 SSH 复用 `ControlMaster`、并发上限 `≤4`，支持休眠唤醒恢复。
+  - **零空转分层调度与常驻 SSH 会话池**：提供 **标准 15s**（默认）、**省电 60s** 与 **实时 5s**（5 分钟后、拔电转电池或关闭面板 2 分钟后自动回落至标准 15s）；面板与状态栏均关闭时彻底零空转；远程主机使用常驻 `ssh -T` 会话池（保留 ControlMaster 兜底，并兼容远程 Windows OpenSSH PowerShell），按优先级出队且并发上限 `≤4`；前端支持按主机增量 DOM 更新、rAF 曲线悬停节流、JSON 配置导出/导入（跨机自动按主机名/SSH 别名重绑）及休眠唤醒恢复。
   - **详情页按需单项诊断**：`Processes`（内置 16×16 SVG 进程图标）、`Disk`、`Cores`、`Sensors` 四枚诊断标签保持单开互斥，仅在展开时按需采集，折叠或返回总览后立即停止；详情页仅在存在活跃（`working` / `waiting` / `blocked`）Agent 时显示 Agents 区块。
 
 ## 权限与隐私说明
@@ -95,7 +95,7 @@ https://github.com/uiuing/orca-device-monitor
 | --- | --- | --- | --- |
 | **Linux（本机 / SSH / WSL）** | 直读 `/proc` 与 `/sys`（首帧 `250ms` CPU 差值；SSH 兼容 POSIX `sh` 与 BusyBox；感知 cgroup v1/v2 与 WSL 配额） | `coretemp`/`k10temp`/`zenpower`/`cpu_thermal`（CPU）、`nvme`/`drivetemp`（磁盘）、`BAT*`（电池）；`acpitz` 仅作兜底 | Intel DRM（`i915`/`xe`）、NVIDIA（`nvidia-smi`）、AMD DRM（`gpu_busy_percent`） |
 | **macOS（本机 / SSH）** | 原生 `os.cpus()`（首帧 `250ms` 差值）、`statfs('/System/Volumes/Data')`、`vm_stat`、`sysctl`、`pmset`、`df -kP`、`netstat` | 优先 `smctemp`/`macmon`/`osx-cpu-temp`，否则免安装原生 `IOKit` IOHID + AppleSMC（`python3` / JXA）采集 CPU、GPU、NAND/SSD、电池 | Apple Silicon `IOAccelerator` 利用率 |
-| **Windows（本机）** | 原生 `os.cpus()`（首帧 `250ms` 差值）、`os.freemem()`、`fs.statfs()`，常驻 PowerShell 辅助进程采集电池/进程/网卡 | 系统可用时自动展示 | NVIDIA（`nvidia-smi`，电池模式保护独显休眠） |
+| **Windows（本机 / SSH）** | 原生 `os.cpus()`（首帧 `250ms` 差值）、`os.freemem()`、本地固定盘 `fs.statfs()` 超时保护、常驻 PowerShell 辅助进程（本机）或 OpenSSH `-EncodedCommand`（远程） | 系统可用时自动展示 | NVIDIA（`nvidia-smi`，电池模式保护独显休眠） |
 | **已配对 Orca 服务器** | 基础模式调用 `orca diagnostics memory --json --environment <env>`，支持行内绑定 `~/.ssh/config` 升级完整采集 | 绑定 SSH 后完整支持 | 绑定 SSH 后完整支持 |
 
 ## 架构目录

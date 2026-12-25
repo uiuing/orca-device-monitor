@@ -3,13 +3,15 @@
 // of its own beyond rendering; the worker holds the data and the history.
 
 import { clamp } from '../shared/format.ts'
-import { activeAgents, hostOverrideOf } from '../shared/health.ts'
+import { activeAgents, hostOverrideOf, OVERVIEW_SEARCH_ABOVE } from '../shared/health.ts'
 import { normLocale } from '../shared/i18n.ts'
-import { customHostId, setPath, validSshHost, type Prefs } from '../shared/prefs.ts'
+import { customHostId, exportPrefsJson, importPrefsJson, setPath, validSshHost, type Prefs } from '../shared/prefs.ts'
 import type { HostHistoryResponse, Snapshot, SnapshotDelta } from '../shared/types.ts'
 import { BUILD_VERSION, REPO_URL } from './constants.ts'
 import {
   agentsInner,
+  configMsgInner,
+  detailDynCount,
   detailDynInner,
   detailHeadInner,
   detailStaticInner,
@@ -23,11 +25,14 @@ import {
   hostListInner,
   loadingInner,
   noticeInner,
+  overviewCard,
+  overviewGroups,
   overviewListInner,
   overviewView,
   sbPreview,
   sparkPlotInner,
   sparkValInner,
+  sshCandidatesSection,
   topbar
 } from './render.ts'
 import {
@@ -78,6 +83,7 @@ async function fetchHostHistory(hostId: string): Promise<void> {
     const res = await request<HostHistoryResponse>('devmon.hostHistory', { hostId })
     if (res?.history && hostById(hostId)) {
       mergeHostHistory(hostId, res.history)
+      ;(pendingOverviewIds ??= new Set()).add(hostId)
       render()
     }
   } catch {
@@ -201,6 +207,86 @@ function updateSparkTile(hostId: string, metric: SparkMetric, tall: boolean): vo
   if (plotEl) plotEl.innerHTML = sparkPlotInner(h, metric, tall)
 }
 
+const cardHtmlCache = new Map<string, string>()
+let lastOvLayoutKey = ''
+let pendingOverviewIds: Set<string> | null = null
+
+function computeOvLayoutKey(groups: ReturnType<typeof overviewGroups>): string {
+  return JSON.stringify([S.prefs.view.overviewDensity, groups.map((g) => [g.label, g.list.map((h) => h.id)])])
+}
+
+function seedOverviewCache(): void {
+  cardHtmlCache.clear()
+  pendingOverviewIds = null
+  if (currentView() !== 'overview') {
+    lastOvLayoutKey = ''
+    return
+  }
+  const groups = overviewGroups()
+  lastOvLayoutKey = computeOvLayoutKey(groups)
+  if (S.prefs.view.overviewDensity === 'cards') {
+    for (const g of groups) {
+      for (const h of g.list) cardHtmlCache.set(h.id, overviewCard(h))
+    }
+  }
+}
+
+/**
+ * Incrementally patches only changed `.dm-card` elements in Overview cards mode so a 50-host
+ * fleet does not rebuild all cards and SVGs on every 1 s delta. Falls back to full `#dm-ov`
+ * replacement only when grouping, ordering, density, or search results change.
+ */
+function patchOverview(forceFull = false): void {
+  const ovEl = document.getElementById('dm-ov') as (HTMLElement & { __h?: string }) | null
+  if (!ovEl) return
+  const groups = overviewGroups()
+  const layoutKey = computeOvLayoutKey(groups)
+  const density = S.prefs.view.overviewDensity
+  const cardsContainer = ovEl.querySelector('.dm-cards')
+  if (forceFull || density !== 'cards' || layoutKey !== lastOvLayoutKey || !cardsContainer) {
+    pendingOverviewIds = null
+    const html = overviewListInner()
+    if (ovEl.__h !== html) {
+      ovEl.innerHTML = html
+      ovEl.__h = html
+    }
+    lastOvLayoutKey = layoutKey
+    cardHtmlCache.clear()
+    if (density === 'cards') {
+      for (const g of groups) {
+        for (const h of g.list) cardHtmlCache.set(h.id, overviewCard(h))
+      }
+    }
+    return
+  }
+
+  const targetIds = pendingOverviewIds ? [...pendingOverviewIds] : groups.flatMap((g) => g.list.map((h) => h.id))
+  pendingOverviewIds = null
+  if (!targetIds.length) return
+
+  const tpl = document.createElement('template')
+  let patchedAny = false
+  for (const id of targetIds) {
+    const h = hostById(id)
+    if (!h) continue
+    const el = cardsContainer.querySelector<HTMLElement>(`.dm-card[data-id="${CSS.escape(id)}"]`)
+    if (!el) continue
+    const nextHtml = overviewCard(h)
+    if (cardHtmlCache.get(id) === nextHtml) continue
+    tpl.innerHTML = nextHtml
+    const nextEl = tpl.content.firstElementChild as HTMLElement | null
+    if (!nextEl) continue
+    el.replaceWith(nextEl)
+    cardHtmlCache.set(id, nextHtml)
+    patchedAny = true
+    if (activeSparkEl && activeSparkEl.dataset.sparkHost === id) {
+      const m = activeSparkEl.dataset.sparkMetric
+      activeSparkEl = m ? nextEl.querySelector<HTMLElement>(`.dm-spark[data-spark-metric="${CSS.escape(m)}"]`) : null
+    }
+  }
+  if (patchedAny) ovEl.__h = undefined
+}
+
 function renderPanel(): void {
   const root = $('#app')!
   const sc = $('#dm-scroll')
@@ -211,6 +297,8 @@ function renderPanel(): void {
   withFocus(() => {
     if (!S.ready) {
       root.innerHTML = `<div class="dm" id="dm" lang="${S.locale}">${topbar()}<main class="dm-scroll" id="dm-scroll"><div class="dm-wrap">${loadingInner()}</div></main>${footInner()}</div>`
+      cardHtmlCache.clear()
+      lastOvLayoutKey = ''
       return
     }
     const view = currentView()
@@ -219,6 +307,7 @@ function renderPanel(): void {
     if (sc2) sc2.scrollTop = top
     const dw2 = $('#dm-dwb')
     if (dw2) dw2.scrollTop = dtop
+    seedOverviewCache()
   })
   syncUi()
 }
@@ -229,11 +318,13 @@ function renderLive(): void {
     setHTML('dm-fleet', fleetLine())
     setHTML('dm-notice', noticeInner())
     if (currentView() === 'overview') {
-      setHTML('dm-ov', overviewListInner())
+      patchOverview()
     } else {
       const h = detailHost()
       if (h) {
         setHTML('dm-idw', detailHeadInner(h))
+        const ddyn = $('#dm-ddyn')
+        if (ddyn) ddyn.dataset.cols = String(detailDynCount(h))
         setHTML('dm-ddyn', detailDynInner(h))
         const stHtml = detailStaticInner(h)
         const stEl = $('#dm-dstatic')
@@ -248,31 +339,50 @@ function renderLive(): void {
     }
     if (S.ui.drawerOpen) {
       setHTML('dm-sbprev', sbPreview())
-      setHTML('dm-hl', hostListInner())
+      setHTML('dm-ssh-cands', sshCandidatesSection())
+      setHTML('dm-cfg-msg', configMsgInner())
+      // Never clobber the device list while the user is actively typing or choosing inside it.
+      if (!document.activeElement?.closest('#dm-hl')) {
+        setHTML('dm-hl', hostListInner())
+      }
     }
   })
   syncUi()
 }
 
-/** A delta can change the shape of the page (a host appears, a status flips); re-render fully
- *  then, and only update the live fragments otherwise. */
+/** Tracks only true outer-shell layout changes; per-host status/metric churn updates in-place
+ *  via `renderLive()` so background remote jitter never destroys an open Settings drawer or
+ *  rebuilds the whole `#app` tree. */
 let shapeKey = ''
+let lastVisBucket = 1
 function shape(): string {
+  const view = currentView()
   const h = detailHost()
+  const visLen = visible().length
+  const visBucket =
+    view === 'overview'
+      ? S.ui.drawerOpen
+        ? lastVisBucket
+        : visLen === 0
+          ? 0
+          : visLen > OVERVIEW_SEARCH_ABOVE
+            ? 2
+            : visLen >= 2
+              ? 1
+              : -1
+      : lastVisBucket
+  lastVisBucket = visBucket
   return JSON.stringify([
-    visible().map((x) => [x.id, x.status, !!x.metrics?.gpu]),
-    currentView(),
-    h?.id ?? null,
-    h?.status ?? null,
-    !!h?.metrics,
-    h ? activeDiag(h) : null,
+    S.ready,
+    view,
+    view === 'overview' ? visBucket : null,
+    view === 'detail' ? [h?.id ?? null, h?.status ?? null, !!h?.metrics, h ? activeDiag(h) : null] : null,
     S.prefs.power.profile,
     S.prefs.alerts,
     S.prefs.view,
     S.prefs.metrics,
     S.prefs.display,
-    S.statusBarSupported,
-    S.sshCandidates
+    S.statusBarSupported
   ])
 }
 
@@ -378,7 +488,8 @@ function openDrawer(): void {
 
 function closeDrawer(): void {
   S.ui.drawerOpen = false
-  renderPanel()
+  S.ui.configMsg = null
+  render(true)
   $('.dm-top [data-act="drawer"]')?.focus({ preventScroll: true })
 }
 
@@ -600,17 +711,55 @@ async function act(name: string, el: HTMLElement): Promise<void> {
       await savePrefs()
       break
     }
+    case 'cfg-export': {
+      const json = exportPrefsJson(S.prefs, S.hosts)
+      try {
+        const blob = new Blob([json], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'vitals-config.json'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+        S.ui.configMsg = { ok: true, t: L('已导出 vitals-config.json', 'Exported vitals-config.json') }
+      } catch {
+        S.ui.configMsg = { ok: false, t: L('导出失败', 'Export failed') }
+      }
+      setHTML('dm-cfg-msg', configMsgInner())
+      break
+    }
+    case 'cfg-import': {
+      const inp = $<HTMLInputElement>('#dm-import-file')
+      if (inp) {
+        inp.value = ''
+        inp.click()
+      }
+      break
+    }
     default:
       break
   }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Delegated Sparkline Hover (updates ONLY the hovered tile, restores live immediately on leave)
+// Delegated Sparkline Hover (rAF-coalesced for 120 Hz displays; updates ONLY the hovered tile)
 
 let activeSparkEl: HTMLElement | null = null
+let sparkRaf: number | null = null
+let pendingSpark: { target: HTMLElement; clientX: number } | null = null
+
+function cancelSparkRaf(): void {
+  if (sparkRaf != null) {
+    cancelAnimationFrame(sparkRaf)
+    sparkRaf = null
+  }
+  pendingSpark = null
+}
 
 function clearActiveSpark(): void {
+  cancelSparkRaf()
   if (!activeSparkEl) {
     S.ui.sparkHover = null
     return
@@ -623,12 +772,12 @@ function clearActiveSpark(): void {
   if (hostId && metric) updateSparkTile(hostId, metric, tall)
 }
 
-document.addEventListener('mousemove', (e) => {
-  const target = e.target instanceof Element ? e.target.closest<HTMLElement>('.dm-spark') : null
-  if (!target) {
-    if (activeSparkEl) clearActiveSpark()
-    return
-  }
+function flushSparkHover(): void {
+  sparkRaf = null
+  const p = pendingSpark
+  pendingSpark = null
+  if (!p || !p.target.isConnected) return
+  const target = p.target
   if (activeSparkEl && activeSparkEl !== target) clearActiveSpark()
   activeSparkEl = target
   const hostId = target.dataset.sparkHost ?? ''
@@ -637,12 +786,32 @@ document.addEventListener('mousemove', (e) => {
   if (!hostId || !metric) return
   const rect = target.getBoundingClientRect()
   if (rect.width <= 0) return
-  const frac = clamp((e.clientX - rect.left) / rect.width, 0, 1)
+  const frac = clamp((p.clientX - rect.left) / rect.width, 0, 1)
+  if (
+    S.ui.sparkHover &&
+    S.ui.sparkHover.hostId === hostId &&
+    S.ui.sparkHover.metric === metric &&
+    Math.abs(S.ui.sparkHover.frac - frac) < 0.002
+  ) {
+    return
+  }
   S.ui.sparkHover = { hostId, metric, frac }
   updateSparkTile(hostId, metric, tall)
+}
+
+document.addEventListener('mousemove', (e) => {
+  const target = e.target instanceof Element ? e.target.closest<HTMLElement>('.dm-spark') : null
+  if (!target) {
+    cancelSparkRaf()
+    if (activeSparkEl) clearActiveSpark()
+    return
+  }
+  pendingSpark = { target, clientX: e.clientX }
+  if (sparkRaf == null) sparkRaf = requestAnimationFrame(flushSparkHover)
 })
 
 document.addEventListener('mouseleave', () => {
+  cancelSparkRaf()
   if (activeSparkEl) clearActiveSpark()
 })
 
@@ -667,6 +836,40 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target as HTMLInputElement | HTMLSelectElement
+  if (t.id === 'dm-import-file' && t instanceof HTMLInputElement) {
+    const file = t.files?.[0]
+    if (!file) return
+    void file
+      .text()
+      .then(async (raw) => {
+        const res = importPrefsJson(raw, S.hosts)
+        if (!res.ok) {
+          S.ui.configMsg = {
+            ok: false,
+            t:
+              res.error === 'too_large'
+                ? L('配置文件过大（上限 512 KB）', 'Config file too large (max 512 KB)')
+                : L('配置文件格式无效，未导入', 'Invalid config JSON; nothing imported')
+          }
+          setHTML('dm-cfg-msg', configMsgInner())
+          return
+        }
+        S.prefs = res.prefs
+        S.ui.configMsg = {
+          ok: true,
+          t:
+            res.reboundCount > 0
+              ? L(`已导入配置（自动匹配 ${res.reboundCount} 台设备）`, `Config imported (rebound ${res.reboundCount} hosts)`)
+              : L('已导入配置', 'Config imported')
+        }
+        await savePrefs()
+      })
+      .catch(() => {
+        S.ui.configMsg = { ok: false, t: L('读取文件失败', 'Failed to read file') }
+        setHTML('dm-cfg-msg', configMsgInner())
+      })
+    return
+  }
   const d = t.dataset
   if (d.pref) {
     const isCheck = t instanceof HTMLInputElement && t.type === 'checkbox'
@@ -728,7 +931,7 @@ document.addEventListener('input', (e) => {
   }
   if (t.id === 'dm-ovq') {
     S.ui.ovQuery = t.value
-    setHTML('dm-ov', overviewListInner())
+    patchOverview(true)
   } else if (t.id === 'dm-hq') {
     S.ui.hostQuery = t.value
     setHTML('dm-hl', hostListInner())
@@ -796,7 +999,20 @@ async function boot(): Promise<void> {
   orca.plugin.on('devmon.delta', (payload) => {
     const d = payload as SnapshotDelta
     if (d.reset) return void hello()
+    const prevFocus = S.focusId
     applyDelta(d)
+    if (d.prefs || d.removed.length) {
+      pendingOverviewIds = null
+    } else {
+      const set = pendingOverviewIds ?? new Set<string>()
+      for (const h of d.hosts) set.add(h.id)
+      for (const id of Object.keys(d.points)) set.add(id)
+      if (S.focusId !== prevFocus) {
+        set.add(prevFocus)
+        set.add(S.focusId)
+      }
+      pendingOverviewIds = set
+    }
     if (S.ui.selected && !hostById(S.ui.selected)) {
       clearActiveSpark()
       S.ui.selected = null

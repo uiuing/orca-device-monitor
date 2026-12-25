@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Vitals for Orca
 
-A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.2`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
+A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.3`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
 
 ![Vitals for Orca](assets/cover.png)
 
@@ -66,13 +66,13 @@ https://github.com/uiuing/orca-device-monitor
   - **Clean preference migration**: persists under `devmon.prefs.v6`, migrating seamlessly from `devmon.prefs.v5` (preserving existing preferences with `alerts.enabled: false`) and from `v4` / `v3` / `v2` / `v1` (preserving host customizations and temperature unit).
 - **Hardware-Attributed True °C Temperatures & Multi-Vendor GPU**
   - Every temperature reading is attributed to `'cpu' | 'gpu' | 'disk' | 'battery' | 'other'` with per-component warning/critical thresholds: CPU/GPU `[80, 92]°C`, Disk/NVMe `[60, 70]°C`, Battery `[40, 45]°C`. Never fabricates text thermal labels when no real numeric sensor exists.
-  - **Zero-install native macOS IOHID + AppleSMC**: prefers passwordless CLI probes (`smctemp` / `macmon` / `osx-cpu-temp`) when installed, falling back to a single native `IOKit.framework` probe (`python3` ctypes or `/usr/bin/osascript -l JavaScript` JXA) that reads IOHID sensors (CPU die, NAND/SSD, battery, filtering `tcal` calibration entries) and AppleSMC GPU temperature keys (`flt ` on Apple Silicon, `sp78` on Intel).
-  - **Linux `acpitz` denoising**: attributes `coretemp`, `k10temp`, `zenpower`, and `cpu_thermal` to CPU, `nvme` (`Composite`) and `drivetemp` to Disk, and `BAT*` to Battery; generic `acpitz` / `thermal_zone` only fall back to CPU when no dedicated CPU sensor exists.
-  - **GPU telemetry**: supports Apple Silicon (`IOAccelerator`), Linux Intel DRM (`i915` / `xe`), NVIDIA (`nvidia-smi` with automatic battery dGPU sleep protection), and AMD DRM (`gpu_busy_percent`).
+  - **Zero-install native macOS AppleSMC + IOHID**: prefers passwordless CLI probes (`smctemp` / `macmon` / `osx-cpu-temp`) when installed, falling back to an on-demand persistent `IOKit.framework` helper (`python3` ctypes with 60 s idle exit, plus JXA fallback) that dynamically enumerates AppleSMC `#KEY` sensors (CPU, GPU, NAND/SSD, battery) and IOHID die sensors. When Apple Silicon power-gates the GPU at 0% idle, Vitals honestly shows a subtle muted `Idle` badge instead of faking stale temperatures or flickering.
+  - **Linux `acpitz` denoising & container cgroups**: attributes `coretemp`, `k10temp`, `zenpower`, and `cpu_thermal` to CPU, `nvme` (`Composite`, mapped per block device) and `drivetemp` to Disk, and `BAT*` to Battery; skips slow `acpitz`/`iwlwifi` when dedicated CPU sensors exist and reads live container cgroup v1/v2 CPU and memory quotas every tick.
+  - **GPU telemetry**: supports Apple Silicon (`IOAccelerator`), Linux Intel DRM (`i915` / `xe`), multi-GPU NVIDIA (`nvidia-smi` with per-GPU Detail breakdown and automatic battery dGPU sleep protection), and AMD DRM (`gpu_busy_percent`).
 - **Official Orca Focus Tracking, Discovery & On-Demand Diagnostics**
   - **Read-only SQLite focus tracking**: `src/worker/orca-focus.ts` reads `$ORCA_USER_DATA_PATH/profiles/*/profile-state.db` (and platform default Orca data paths) strictly read-only via Node's built-in `node:sqlite` with WAL-aware mtime caching (`0` queries when unchanged), prioritizing `workspaceSession.activeWorkspaceExecutionHostId` > `ui.workspaceHostScope` > local `workspace.readContext` > active agent host > `'local'`.
   - **Paired servers & SSH upgrade**: discovers paired Orca servers via the Orca CLI (online immediately in Basic Mode via `orca diagnostics memory --json`) with inline one-click `~/.ssh/config` binding for full telemetry — without auto-adding unbound `~/.ssh/config` aliases to the default overview.
-  - **Low-power scheduling**: **Standard 15s** (default), **Eco 60s**, and **Live 5s** (auto-reverts to Standard after 5 minutes, on battery unplug, or 2 minutes after panel close), with zero child processes on Linux fast ticks, SSH `ControlMaster` reuse, concurrency cap (`≤4`), and sleep/wake recovery.
+  - **Low-power scheduling & persistent SSH pool**: **Standard 15s** (default), **Eco 60s**, and **Live 5s** (auto-reverts to Standard after 5 minutes, on battery unplug, or 2 minutes after panel close), with true zero-idle pause when both panel and status bar are inactive, a pooled persistent `ssh -T` session layer (with ControlMaster fallback and remote Windows OpenSSH PowerShell support), priority-queued concurrency cap (`≤4`), incremental per-host Overview DOM patching, JSON config export/import with cross-machine host rebinding, and sleep/wake recovery.
   - **On-demand Detail diagnostics**: four single-open host chips (`Processes` with inline 16×16 SVG process emblems, `Disk`, `Cores`, `Sensors`) collect only while expanded and stop immediately on collapse or return to Overview. The Agents section lists only active (`working` / `waiting` / `blocked`) agents and is omitted when none are active.
 
 ## Permissions & Privacy
@@ -95,7 +95,7 @@ https://github.com/uiuing/orca-device-monitor
 | --- | --- | --- | --- |
 | **Linux (local / SSH / WSL)** | Direct `/proc` & `/sys` reads (`250ms` initial CPU delta, POSIX `sh` + BusyBox compatible over SSH, cgroup v1/v2 & WSL quota aware) | `coretemp`/`k10temp`/`zenpower`/`cpu_thermal` (CPU), `nvme`/`drivetemp` (Disk), `BAT*` (Battery); `acpitz` fallback-only | Intel DRM (`i915`/`xe`), NVIDIA (`nvidia-smi`), AMD DRM (`gpu_busy_percent`) |
 | **macOS (local / SSH)** | Native `os.cpus()` (`250ms` initial delta), `statfs('/System/Volumes/Data')`, `vm_stat`, `sysctl`, `pmset`, `df -kP`, `netstat` | `smctemp`/`macmon`/`osx-cpu-temp` or zero-install native `IOKit` IOHID + AppleSMC (`python3` / JXA) for CPU, GPU, NAND/SSD, Battery | Apple Silicon `IOAccelerator` utilization |
-| **Windows (local)** | Native `os.cpus()` (`250ms` initial delta), `os.freemem()`, `fs.statfs()`, warm PowerShell helper for battery/processes/NICs | Shown when available | NVIDIA (`nvidia-smi`, dGPU-safe on battery) |
+| **Windows (local / SSH)** | Native `os.cpus()` (`250ms` initial delta), `os.freemem()`, fixed-drive `fs.statfs()` with timeout protection, warm PowerShell helper (local) or `-EncodedCommand` PowerShell over OpenSSH (remote) | Shown when available | NVIDIA (`nvidia-smi`, dGPU-safe on battery) |
 | **Paired Orca Servers** | `orca diagnostics memory --json --environment <env>` basic mode, with inline `~/.ssh/config` binding for full telemetry | Full mode when SSH-bound | Full mode when SSH-bound |
 
 ## Architecture

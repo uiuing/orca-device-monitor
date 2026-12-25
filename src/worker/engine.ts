@@ -1307,6 +1307,8 @@ export class Engine {
     const before = JSON.stringify([this.prefs.power.profile, this.prefs.statusBar.enabled])
     const wasRealtime = this.prefs.power.profile === 'realtime'
     await this.reconcileSettings()
+    this.lastSyncedProfile = this.prefs.power.profile
+    this.lastSyncedSbEnabled = this.prefs.statusBar.enabled
     if (JSON.stringify([this.prefs.power.profile, this.prefs.statusBar.enabled]) === before) return
     if (!wasRealtime && this.prefs.power.profile === 'realtime') this.realtimeUntil = this.deps.now() + REALTIME_AUTO_REVERT_MIN * 60_000
     this.prefsDirty = true

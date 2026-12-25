@@ -384,7 +384,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         check(p.lang === locale, `${tag}: lang follows orca.locale (${p.lang})`)
         check(p.keyframes === 0 && p.infinite === 0 && p.pcs === 0 && p.animations === 0, `${tag}: zero keyframes / infinite / prefers-color-scheme / animations`)
         check(p.footH === 27, `${tag}: footer is 27px (${p.footH})`)
-        check(p.footText.includes('v0.1.2') && p.star, `${tag}: footer shows v0.1.2 and star`)
+        check(p.footText.includes('v0.1.3') && p.star, `${tag}: footer shows v0.1.3 and star`)
         check(!p.banned.length, `${tag}: banned wording ${p.banned.join(',')}`)
         check(p.sparks >= 2, `${tag}: dynamic tiles render sparklines`)
         check(p.yAxisClutter === 0, `${tag}: zero Y-axis numeric clutter inside sparklines`)
@@ -1038,6 +1038,118 @@ await click('.dm-star')
 await sleep(100)
 const opened = await evaluate<unknown[]>(`window.__calls.filter((c) => c.name === 'openExternal').map((c) => c.input)`)
 check(opened.length === 1 && opened[0] === 'https://github.com/uiuing/orca-device-monitor', 'desktop star opens repo externally')
+
+// 10. Stage 2: 32-host incremental card patching, drawer stability under status jitter, multi-GPU detail, config export/import
+{
+  const snap32 = JSON.parse(JSON.stringify(snaps[32])) as Snapshot
+  await open({ locale: 'zh-CN', runtime: 'desktop', theme: 'dark', snap: snap32 }, 420, 900, 1)
+  await evaluate(`(() => {
+    window.__cardRefs = {};
+    for (const el of document.querySelectorAll('#dm-ov .dm-card')) {
+      window.__cardRefs[el.dataset.id] = el;
+    }
+  })()`)
+  const targetHost = JSON.parse(JSON.stringify(snap32.hosts.find((h) => h.id === 'ssh:k8s-node-03')!))
+  targetHost.metrics.cpu = 77
+  await evaluate(`window.__emit('devmon.delta', {
+    seq: 201,
+    hosts: [${JSON.stringify(targetHost)}],
+    points: {},
+    removed: [],
+    power: ${JSON.stringify(snap32.power)},
+    cadence: ${JSON.stringify(snap32.cadence)},
+    focusId: ${JSON.stringify(snap32.focusId)},
+    trackedId: ${JSON.stringify(snap32.trackedId)},
+    ledger: [],
+    locale: 'zh-CN'
+  })`)
+  await sleep(80)
+  const inc = await evaluate<{ total: number; preserved: number; targetReplaced: boolean; targetCpu: string }>(`(() => {
+    const cards = Array.from(document.querySelectorAll('#dm-ov .dm-card'));
+    let preserved = 0;
+    let targetReplaced = false;
+    let targetCpu = '';
+    for (const el of cards) {
+      const id = el.dataset.id;
+      if (id === 'ssh:k8s-node-03') {
+        targetReplaced = window.__cardRefs[id] !== el;
+        targetCpu = (el.querySelector('[data-spark-val="ssh:k8s-node-03:cpu"]') || {}).textContent || '';
+      } else if (window.__cardRefs[id] === el) {
+        preserved++;
+      }
+    }
+    return { total: cards.length, preserved, targetReplaced, targetCpu };
+  })()`)
+  check(
+    inc.total === 32 && inc.targetReplaced && inc.preserved === 31 && inc.targetCpu.includes('77%'),
+    `32-host incremental patch updates only 1 changed card (preserved=${inc.preserved}/31, cpu=${inc.targetCpu})`
+  )
+
+  // Open Settings drawer, focus alias input inside #dm-hl, then flip a remote host status -> drawer & input survive untouched
+  await click('.dm-top [data-act="drawer"]')
+  await sleep(220)
+  await evaluate(`(() => {
+    window.__drawerRef = document.querySelector('#dm-drawer');
+    const inp = document.querySelector('#dm-hl input[data-host-alias="local"]');
+    if (inp) { inp.focus(); inp.value = 'MyMacTyping'; }
+    window.__aliasInputRef = inp;
+  })()`)
+  const jitterHost = JSON.parse(JSON.stringify(snap32.hosts.find((h) => h.id === 'ssh:k8s-node-04')!))
+  jitterHost.status = 'probing'
+  await evaluate(`window.__emit('devmon.delta', {
+    seq: 202,
+    hosts: [${JSON.stringify(jitterHost)}],
+    points: {},
+    removed: [],
+    power: ${JSON.stringify(snap32.power)},
+    cadence: ${JSON.stringify(snap32.cadence)},
+    focusId: ${JSON.stringify(snap32.focusId)},
+    trackedId: ${JSON.stringify(snap32.trackedId)},
+    ledger: [],
+    locale: 'zh-CN'
+  })`)
+  await sleep(90)
+  const dwStay = await evaluate<{ sameDrawer: boolean; sameInput: boolean; val: string; hasExport: boolean; hasImport: boolean }>(`({
+    sameDrawer: document.querySelector('#dm-drawer') === window.__drawerRef,
+    sameInput: document.activeElement === window.__aliasInputRef,
+    val: (document.querySelector('#dm-hl input[data-host-alias="local"]') || {}).value || '',
+    hasExport: !!document.querySelector('#dm-drawer [data-act="cfg-export"]'),
+    hasImport: !!document.querySelector('#dm-drawer [data-act="cfg-import"]')
+  })`)
+  check(
+    dwStay.sameDrawer && dwStay.sameInput && dwStay.val === 'MyMacTyping' && dwStay.hasExport && dwStay.hasImport,
+    `background host status jitter does not destroy open Settings drawer or active input (sameDrawer=${dwStay.sameDrawer}, sameInput=${dwStay.sameInput}, val=${dwStay.val})`
+  )
+
+  // Multi-GPU Detail breakdown card
+  const mgpuSnap = JSON.parse(JSON.stringify(snaps[5])) as Snapshot
+  const gpuHost = mgpuSnap.hosts.find((h) => h.id === 'ssh:gpu-train-01')!
+  gpuHost.metrics!.gpu = {
+    kind: 'nvidia',
+    name: '2× RTX 4090',
+    util: 86,
+    vramUsedMiB: 32768,
+    vramTotalMiB: 49152,
+    powerW: 540,
+    powerMaxW: 900,
+    tempC: 72,
+    gpus: [
+      { name: 'RTX 4090', util: 86, vramUsedMiB: 20480, vramTotalMiB: 24576, powerW: 310, powerMaxW: 450, tempC: 72 },
+      { name: 'RTX 4090', util: 42, vramUsedMiB: 12288, vramTotalMiB: 24576, powerW: 230, powerMaxW: 450, tempC: 61 }
+    ]
+  }
+  await open({ locale: 'zh-CN', runtime: 'desktop', theme: 'dark', snap: mgpuSnap }, 420, 900, 1)
+  await click('.dm-card[data-id="ssh:gpu-train-01"]')
+  await sleep(120)
+  const mgpu = await evaluate<{ rows: number; text: string }>(`({
+    rows: document.querySelectorAll('.dm-dcard[data-k="gpu"] .dm-mgpu-r').length,
+    text: (document.querySelector('.dm-dcard[data-k="gpu"] .dm-mgpu') || {}).textContent || ''
+  })`)
+  check(
+    mgpu.rows === 2 && mgpu.text.includes('#0') && mgpu.text.includes('#1') && mgpu.text.includes('72°C') && mgpu.text.includes('61°C'),
+    `multi-GPU Detail card renders per-GPU rows cleanly (rows=${mgpu.rows}, text=${mgpu.text})`
+  )
+}
 
 await send('Page.navigate', { url: 'about:blank' })
 await sleep(200)
