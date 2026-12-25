@@ -179,6 +179,9 @@ test('df -kP: GNU and BusyBox output, mount points with spaces', () => {
 tmpfs                    65536         0     65536   0% /dev`)
   assert.equal(bb.length, 2)
   assert.equal(bb[0].availBytes, 3970560 * 1024)
+  const full = parseDfP('Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda2 1000 999 -40 105% /')
+  assert.equal(full[0].availBytes, 0)
+  assert.equal(full[0].mount, '/')
 })
 
 test('hwmon: chips are classified; acpitz denoising keeps coretemp Package id 0 and nvme Composite', () => {

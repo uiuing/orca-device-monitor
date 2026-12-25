@@ -14,6 +14,7 @@ import {
   metricsFromSections,
   metricsFromWinJson,
   parseSections,
+  persistentDarwinTickCommand,
   persistentLinuxTickCommand,
   persistentSessionInitScript,
   remoteProcsScript,
@@ -23,6 +24,7 @@ import {
   type RemoteResult,
   type ScriptOptions
 } from './collectors/remote-script.ts'
+import { PS_UTF8 } from './collectors/ps-helper.ts'
 import { parseBusyboxTop, parsePs } from './parsers/tools.ts'
 import { parseWinProcs, winProcRows, type WinProcSample } from './parsers/win32.ts'
 import { closeSharedSshPool, getSharedSshPool, type SshSessionPool } from './ssh-pool.ts'
@@ -183,6 +185,7 @@ export class SshTransport implements Transport {
   private persistentVerified = false
   private readonly pool: SshSessionPool | null
   private consecutiveTimeouts = 0
+  private winShell = 'powershell'
 
   constructor(dest: string, mux = process.platform !== 'win32', controlDir?: string, opts: SshTransportOptions = {}) {
     if (!validSshHost(dest)) throw new Error('invalid ssh host')
@@ -262,10 +265,19 @@ export class SshTransport implements Transport {
     return this.execOneShot(script, timeoutMs)
   }
 
-  execPowerShell(script: string, timeoutMs: number): Promise<ExecResult> {
-    const encoded = encodePowerShellCommand(script)
-    const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '--', this.dest, 'powershell', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
-    return run('ssh', args, { timeoutMs })
+  async execPowerShell(script: string, timeoutMs: number): Promise<ExecResult> {
+    const encoded = encodePowerShellCommand(`${PS_UTF8}\n${script}`)
+    const runShell = (shell: string, timeoutMs: number) => run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '--', this.dest, shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeoutMs })
+    const result = await runShell(this.winShell, timeoutMs)
+    if (this.winShell === 'powershell' && (result.code === 1 || result.code === 127 || result.code === 9009)
+      && !result.stdout.trim() && !result.timedOut && !AUTH_RE.test(result.stderr) && result.ms < timeoutMs) {
+      const fallback = await runShell('pwsh', timeoutMs - result.ms)
+      if (fallback.code === 0) {
+        this.winShell = 'pwsh'
+        return { ...fallback, ms: result.ms + fallback.ms }
+      }
+    }
+    return result
   }
 
   private async closeOneShot(): Promise<void> {
@@ -389,10 +401,8 @@ export class RemoteCollector {
       } else {
         r = await this.transport.exec(remoteSampleScript(scriptOpts), timeoutMs)
       }
-    } else if (this.transport.persistent && first) {
-      // On tick 1 over a persistent transport, load the init helper and run the tick if Linux, else Darwin script.
-      const script = remoteSampleScript(scriptOpts)
-      r = await this.transport.exec(script, timeoutMs)
+    } else if (this.os === 'darwin' && this.transport.persistent && this.transport.isSessionInitialized?.()) {
+      r = await this.transport.exec(persistentDarwinTickCommand(scriptOpts), timeoutMs)
     } else {
       r = await this.transport.exec(remoteSampleScript(scriptOpts), timeoutMs)
     }
@@ -422,6 +432,7 @@ export class RemoteCollector {
     const result = metricsFromSections(sec, this.counters, now)
     if (!result) return { ok: false, error: 'offline', message: 'unreadable sample' }
     this.counters = result.counters
+    if (result.darwin && this.transport.persistent) this.transport.markSessionInitialized?.()
     this.os = result.darwin ? 'darwin' : 'linux'
     if (!result.darwin) {
       this.nvidia = result.counters.staticInfo == null ? null : result.caps.gpuSource === 'nvidia'

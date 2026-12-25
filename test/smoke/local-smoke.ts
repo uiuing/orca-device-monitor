@@ -1,9 +1,9 @@
-// Smoke run on a real Linux machine (no mocks): the local collector's sysfs discovery, three
-// real samples, top processes, then the engine on the same collector. Prints a JSON report and
-// exits non-zero on any failed check, error or leaked child process.
+// test(smoke): verify native collection and shutdown, plus Linux sysfs and engine diagnostics.
 //
 //   node test/smoke/local-smoke.ts
 
+import assert from 'node:assert/strict'
+import { createLocalCollector } from '../../src/worker/collectors/local.ts'
 import { subscribe } from 'node:diagnostics_channel'
 import { cpus, totalmem } from 'node:os'
 import { LinuxLocal } from '../../src/worker/collectors/local-linux.ts'
@@ -13,7 +13,25 @@ import { selectComponentTemp } from '../../src/shared/health.ts'
 import { fakeDeps } from '../e2e/fleet.ts'
 
 if (process.platform !== 'linux') {
-  console.log(JSON.stringify({ skipped: `linux only, this is ${process.platform}` }))
+  const native = await createLocalCollector()
+  const opts = { dgpuAllowed: false, dgpuOnce: false, diskMaxAgeSec: 60, panelOpen: true, wantNetwork: true }
+  try {
+    for (let i = 0; i < 2; i++) {
+      if (i) await new Promise((resolve) => setTimeout(resolve, 1000))
+      const { metrics: m, info } = await native.sample(opts)
+      assert.ok(m.cpu != null && m.cpu >= 0 && m.cpu <= 100)
+      assert.equal(m.cores?.length, cpus().length)
+      assert.equal(m.mem?.totalBytes, totalmem())
+      assert.ok(m.disks.some((d) => d.sizeBytes > 0))
+      assert.ok(m.temps.every((t) => t.c > 0 && t.c < 150))
+      console.log(JSON.stringify({ os: info.osLabel, cpu: m.cpu, cores: m.cores.length, disks: m.disks.length, temps: m.temps.length }))
+    }
+    assert.ok((await native.procs()).length)
+  } finally {
+    await native.close()
+  }
+  assert.equal(liveChildren(), 0)
+  console.log(JSON.stringify({ leakedChildren: liveChildren() }))
   process.exit(0)
 }
 

@@ -20,19 +20,21 @@ const asList = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : v && typ
 export function parseWinBattery(json: string): { battery: BatteryInfo | null; ac: boolean } {
   let list: { EstimatedChargeRemaining?: number; BatteryStatus?: number; EstimatedRunTime?: number }[] = []
   try {
-    list = asList(JSON.parse(json || 'null'))
+    list = asList(JSON.parse(json.trim() || 'null'))
   } catch {
     return { battery: null, ac: true }
   }
   const b = list[0]
   if (!b || b.EstimatedChargeRemaining == null) return { battery: null, ac: true }
+  const pct = Number(b.EstimatedChargeRemaining)
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) return { battery: null, ac: true }
   const s = Number(b.BatteryStatus)
   const discharging = s === 1 || s === 4 || s === 5
-  const state: BatteryInfo['state'] = discharging ? 'discharging' : s === 3 || s === 2 ? 'full' : s >= 6 && s <= 9 ? 'charging' : 'unknown'
+  const state: BatteryInfo['state'] = discharging ? 'discharging' : s === 3 || (s === 2 && pct === 100) ? 'full' : s === 2 ? 'plugged' : s >= 6 && s <= 9 ? 'charging' : 'unknown'
   const run = Number(b.EstimatedRunTime)
   return {
     battery: {
-      pct: Math.max(0, Math.min(100, Number(b.EstimatedChargeRemaining))),
+      pct,
       state,
       // 71582788 means "unknown" in WMI.
       minutesLeft: state === 'discharging' && run > 0 && run < 71582788 ? run : null,
@@ -54,12 +56,12 @@ export interface WinProcSample {
 export function parseWinProcs(json: string): WinProcSample[] {
   let list: { Id?: number; ProcessName?: string; CPU?: number; WorkingSet64?: number; Path?: string }[] = []
   try {
-    list = asList(JSON.parse(json || 'null'))
+    list = asList(JSON.parse(json.trim() || 'null'))
   } catch {
     return []
   }
   return list
-    .filter((p) => p.Id != null)
+    .filter((p) => p?.Id != null)
     .map((p) => ({ pid: Number(p.Id), name: String(p.ProcessName ?? ''), cpuSec: Number(p.CPU ?? 0), ws: Number(p.WorkingSet64 ?? 0), path: String(p.Path ?? '') }))
 }
 
@@ -75,6 +77,3 @@ export function winProcRows(prev: WinProcSample[], cur: WinProcSample[], dtSec: 
     .sort((a, b) => b.cpu - a.cpu || b.rssMiB - a.rssMiB)
     .slice(0, limit)
 }
-
-/** Drive letters worth checking with fs.statfs. */
-export const DRIVE_LETTERS = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => `${l}:\\`)

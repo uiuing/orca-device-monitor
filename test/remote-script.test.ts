@@ -449,7 +449,7 @@ test('remote Linux script: valid POSIX syntax, builtin read replaces cat in loop
     assert.ok(full.includes(sec), `full script includes ${sec}`)
     assert.ok(!steady.includes(sec), `steady script omits ${sec}`)
   }
-  assert.ok(steady.includes('s stat') && steady.includes('s hwmon') && steady.includes('s thermal'))
+  assert.ok(steady.includes('stat /proc/stat') && steady.includes('s hwmon') && steady.includes('s thermal'))
 })
 
 test('remote Linux hwmon + thermal POSIX shell block: skips redundant thermal_zone when hwmon has CPU, preserves fallback & non-CPU zones', () => {

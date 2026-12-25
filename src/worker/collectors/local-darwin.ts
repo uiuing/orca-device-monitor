@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs'
 import { readdir, readlink, statfs } from 'node:fs/promises'
-import { hostname, loadavg, release, totalmem, uptime } from 'node:os'
+import { cpus, hostname, loadavg, release, totalmem, uptime } from 'node:os'
 import { selectComponentTemp } from '../../shared/health.ts'
 import { defaultCaps, nodeArch } from '../caps.ts'
 import { has, run } from '../exec.ts'
@@ -90,6 +90,8 @@ export async function readMacDisks(
   mountTableFn: () => Promise<string> = readMacMountTable,
   importantAvailFn?: (path: string) => Promise<number | null>
 ): Promise<{ list: DiskInfo[]; filtered: number }> {
+  const [entries, mountTable] = await Promise.all([readdirFn('/Volumes').catch(() => [] as string[]), mountTableFn().catch(() => '')])
+  const mounts = parseMacMounts(mountTable)
   const list: DiskInfo[] = []
   let filtered = 0
   const seen = new Set<string>()
@@ -111,7 +113,7 @@ export async function readMacDisks(
       seen.add(`${size}:${clampedAvail}`)
       list.push({
         mount: '/',
-        fs: 'apfs',
+        fs: mounts.get(path)?.fs ?? 'apfs',
         dev: 'Macintosh HD',
         sizeBytes: size,
         usedBytes: Math.max(0, size - clampedAvail),
@@ -128,8 +130,6 @@ export async function readMacDisks(
     await probePrimary('/')
   }
 
-  const [entries, mountTable] = await Promise.all([readdirFn('/Volumes').catch(() => [] as string[]), mountTableFn().catch(() => '')])
-  const mounts = parseMacMounts(mountTable)
   for (const name of entries) {
     const m = `/Volumes/${name}`
     if (!isMacUserVolume(m, mounts)) {
@@ -154,7 +154,7 @@ export async function readMacDisks(
       seen.add(key)
       list.push({
         mount: m,
-        fs: 'apfs',
+        fs: mounts.get(m.trim().normalize('NFC'))?.fs ?? 'apfs',
         dev: name,
         sizeBytes: size,
         usedBytes: Math.max(0, size - clampedAvail),
@@ -284,7 +284,7 @@ export class IohidCollector {
 /** Marketing major version from the Darwin kernel version (Darwin 24 → macOS 15). */
 const macVersion = (darwinRelease: string) => {
   const major = Number(darwinRelease.split('.')[0])
-  return major >= 20 ? String(major - 9) : major >= 4 ? `10.${major - 4}` : ''
+  return major >= 25 ? String(major + 1) : major >= 20 ? String(major - 9) : major >= 4 ? `10.${major - 4}` : ''
 }
 
 export class DarwinLocal implements LocalCollector {
@@ -328,13 +328,14 @@ export class DarwinLocal implements LocalCollector {
       run('sw_vers', ['-productVersion'], { timeoutMs: 2000 })
     ])
     const sc = parseSysctl(r.stdout)
-    const brand = sc['machdep.cpu.brand_string'] ?? ''
+    const fallback = !sc['machdep.cpu.brand_string'] || !Number(sc['hw.ncpu']) ? cpus() : []
+    const brand = sc['machdep.cpu.brand_string'] || fallback[0]?.model?.trim() || ''
     const p = Number(sc['hw.perflevel0.logicalcpu']), e = Number(sc['hw.perflevel1.logicalcpu'])
     this.info = {
       osLabel: `macOS ${sw.stdout.trim() || macVersion(release())}`,
       cpuModel: brand,
       chipLabel: chipLabel(brand),
-      cores: Number(sc['hw.ncpu']) || 1,
+      cores: Number(sc['hw.ncpu']) || fallback.length || 1,
       ...(p > 0 && e > 0 ? { pCores: p, eCores: e } : {}),
       hostname: hostname().replace(/\.local$/, '')
     }

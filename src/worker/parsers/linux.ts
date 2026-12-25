@@ -135,7 +135,7 @@ export function parseCgroup(kv: Record<string, string>): CgroupLimits {
     const n = Number(s)
     return Number.isFinite(n) && n > 0 && n < CGROUP_UNLIMITED ? n : null
   }
-  const usec = (s: string | undefined) => {
+  const counter = (s: string | undefined) => {
     if (s == null || s === '') return null
     const n = Number(s)
     return Number.isFinite(n) && n >= 0 ? n : null
@@ -153,21 +153,21 @@ export function parseCgroup(kv: Record<string, string>): CgroupLimits {
     return {
       version: 'v2',
       memLimit: lim(kv['memory.max']),
-      memUsage: lim(kv['memory.current']),
+      memUsage: counter(kv['memory.current']),
       memCache: stat ? num(stat) : null,
       cpuLimit,
-      cpuUsageUsec: usec(kv['cpu.stat.usage_usec'])
+      cpuUsageUsec: counter(kv['cpu.stat.usage_usec'])
     }
   }
   if (v1) {
     const q = Number(kv['cpu.cfs_quota_us']), p = Number(kv['cpu.cfs_period_us'])
     const stat = kv['memory.stat.cache']
     const ratio = Number.isFinite(q) && Number.isFinite(p) && q > 0 && p > 0 ? q / p : null
-    const ns = usec(kv['cpuacct.usage'])
+    const ns = counter(kv['cpuacct.usage'])
     return {
       version: 'v1',
       memLimit: lim(kv['memory.limit_in_bytes']),
-      memUsage: lim(kv['memory.usage_in_bytes']),
+      memUsage: counter(kv['memory.usage_in_bytes']),
       memCache: stat ? num(stat) : null,
       cpuLimit: ratio != null && Number.isFinite(ratio) && ratio > 0 ? ratio : null,
       cpuUsageUsec: ns != null ? ns / 1000 : null
@@ -363,13 +363,13 @@ export interface DfRow {
 export function parseDfP(text: string): DfRow[] {
   const out: DfRow[] = []
   for (const line of text.split('\n').slice(1)) {
-    const m = /^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/.exec(line.trim())
+    const m = /^(\S+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+\d+%\s+(.+)$/.exec(line.trim())
     if (!m) continue
     out.push({
       dev: m[1],
       sizeBytes: Number(m[2]) * 1024,
       usedBytes: Number(m[3]) * 1024,
-      availBytes: Number(m[4]) * 1024,
+      availBytes: Math.max(0, Number(m[4])) * 1024,
       mount: m[5]
     })
   }

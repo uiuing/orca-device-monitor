@@ -8,7 +8,7 @@ import { cpus, freemem, hostname, release, totalmem, uptime } from 'node:os'
 import { defaultCaps, nodeArch } from '../caps.ts'
 import { has } from '../exec.ts'
 import { netRates, type NetCounter } from '../parsers/linux.ts'
-import { DRIVE_LETTERS, parseWinBattery, parseWinProcs, windowsLabel, winProcRows, type WinProcSample } from '../parsers/win32.ts'
+import { parseWinBattery, parseWinProcs, windowsLabel, winProcRows, type WinProcSample } from '../parsers/win32.ts'
 import { NvidiaGate, withGpuTemp } from './nvidia.ts'
 import { OsCpu } from './os-cpu.ts'
 import { PowerShellHelper } from './ps-helper.ts'
@@ -27,7 +27,7 @@ const FIXED_DRIVES_CACHE_MS = 5 * 60_000
 
 export function parseWinFixedDrives(json: string): string[] {
   try {
-    const v: unknown = JSON.parse(json || 'null')
+    const v: unknown = JSON.parse(json.trim() || 'null')
     const list = (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []) as unknown[]
     return list
       .filter((d): d is string => typeof d === 'string' && /^[A-Za-z]:\\?$/.test(d.trim()))
@@ -67,7 +67,7 @@ export async function statfsWithTimeout(
 
 export function parseWinNics(json: string): NetCounter[] {
   try {
-    const v: unknown = JSON.parse(json || 'null')
+    const v: unknown = JSON.parse(json.trim() || 'null')
     const list = (Array.isArray(v) ? v : v ? [v] : []) as { Name?: string; ReceivedBytes?: number; SentBytes?: number }[]
     return list.filter((n) => n.Name).map((n) => ({ iface: String(n.Name), rx: Number(n.ReceivedBytes ?? 0), tx: Number(n.SentBytes ?? 0) }))
   } catch {
@@ -133,8 +133,9 @@ export class WindowsLocal implements LocalCollector {
       this.fixedDrives = { at: now, list: parsed }
       return parsed
     }
-    // Fallback when PowerShell is unavailable: probe DRIVE_LETTERS concurrently with per-drive timeout.
-    return DRIVE_LETTERS
+    // fix(win32): avoid blocking the libuv pool on disconnected mapped drives.
+    const drive = process.env.SystemDrive
+    return [drive && /^[A-Za-z]:$/.test(drive) ? `${drive}\\` : 'C:\\']
   }
 
   private async readDisks(now: number, maxAgeSec: number): Promise<DiskInfo[]> {
@@ -230,6 +231,6 @@ export class WindowsLocal implements LocalCollector {
   }
 
   async close(): Promise<void> {
-    this.ps.stop()
+    await this.ps.close()
   }
 }

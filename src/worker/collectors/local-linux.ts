@@ -58,6 +58,7 @@ export interface SysfsDiscovery {
   intelDrm: { rc6: { key: string; file: string }[]; freq: string[] }
   nvidiaSmi: boolean
   cgroup: Record<string, string>
+  combinedCpu?: string
   cgroupVersion: 'v2' | 'v1' | 'none'
 }
 
@@ -202,8 +203,9 @@ export class LinuxLocal implements LocalCollector {
       const v = (await read(this.p(`/sys/fs/cgroup/${k}`))).trim()
       if (v) cgroup[k] = v
     }
+    const combinedCpu = (await ls('/sys/fs/cgroup')).find((name) => name === 'cpu,cpuacct' || name === 'cpuacct,cpu')
     for (const k of ['memory.limit_in_bytes', 'memory.usage_in_bytes', 'cpu.cfs_quota_us', 'cpu.cfs_period_us']) {
-      const sub = k.startsWith('cpu.') ? 'cpu' : 'memory'
+      const sub = k.startsWith('cpu.') ? (combinedCpu ?? 'cpu') : 'memory'
       const v = (await read(this.p(`/sys/fs/cgroup/${sub}/${k}`))).trim()
       if (v) cgroup[k] = v
     }
@@ -223,6 +225,7 @@ export class LinuxLocal implements LocalCollector {
       intelDrm: { rc6: intelRc6, freq: intelFreq },
       nvidiaSmi,
       cgroup,
+      combinedCpu,
       cgroupVersion
     }
     return this.disco
@@ -333,8 +336,8 @@ export class LinuxLocal implements LocalCollector {
     // cgroup v1
     const [mLim, cQuota, cPeriod] = await Promise.all([
       read(this.p('/sys/fs/cgroup/memory/memory.limit_in_bytes')),
-      read(this.p('/sys/fs/cgroup/cpu/cpu.cfs_quota_us')),
-      read(this.p('/sys/fs/cgroup/cpu/cpu.cfs_period_us'))
+      read(this.p(`/sys/fs/cgroup/${d.combinedCpu ?? 'cpu'}/cpu.cfs_quota_us`)),
+      read(this.p(`/sys/fs/cgroup/${d.combinedCpu ?? 'cpu'}/cpu.cfs_period_us`))
     ])
     if (mLim.trim()) kv['memory.limit_in_bytes'] = mLim.trim()
     if (cQuota.trim()) kv['cpu.cfs_quota_us'] = cQuota.trim()
@@ -343,7 +346,7 @@ export class LinuxLocal implements LocalCollector {
     const [mUse, mStat, cAcct] = await Promise.all([
       parsedLimits.memLimit != null ? read(this.p('/sys/fs/cgroup/memory/memory.usage_in_bytes')) : Promise.resolve(''),
       parsedLimits.memLimit != null ? read(this.p('/sys/fs/cgroup/memory/memory.stat')) : Promise.resolve(''),
-      parsedLimits.cpuLimit != null ? read(this.p('/sys/fs/cgroup/cpuacct/cpuacct.usage')) : Promise.resolve('')
+      parsedLimits.cpuLimit != null ? read(this.p(`/sys/fs/cgroup/${d.combinedCpu ?? 'cpuacct'}/cpuacct.usage`)) : Promise.resolve('')
     ])
     if (mUse.trim()) kv['memory.usage_in_bytes'] = mUse.trim()
     const cacheM = /^cache\s+(\d+)/m.exec(mStat)
@@ -491,7 +494,7 @@ export class LinuxLocal implements LocalCollector {
       gpu = await this.nvidia.read(now, hybrid, dgpuAllowedNow, o.dgpuOnce)
     } else if (d.drmBusy.length) {
       const rawVals = await Promise.all(d.drmBusy.map((f) => read(this.p(f))))
-      const vals = rawVals.map((s) => Number(s.trim())).filter((v) => Number.isFinite(v) && v >= 0 && v <= 100)
+      const vals = rawVals.filter((s) => s.trim()).map(Number).filter((v) => Number.isFinite(v) && v >= 0 && v <= 100)
       if (vals.length) gpu = { kind: 'amd', name: 'AMD GPU', util: Math.max(...vals), tempC: selectComponentTemp(temps, 'gpu') }
     } else if (intelCur) {
       gpu = {

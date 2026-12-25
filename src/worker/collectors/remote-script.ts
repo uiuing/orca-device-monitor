@@ -89,12 +89,26 @@ export interface ScriptOptions {
   wantTemps?: boolean
 }
 
+const LINUX_DF_MOUNTS = `set --
+while read -r d m f rest; do
+case "$d:$f" in /dev/loop*:*) continue ;; /dev/*:*|*:zfs|*:btrfs) ;; *) continue ;; esac
+case "$f" in squashfs|overlay*|nfs*|cifs|smb*|fuse*|9p|virtiofs|iso9660|udf|erofs|cramfs) continue ;; esac
+case "$m" in /proc/*|/sys/*|/dev/*|/run/*|/snap/*|/boot/*) continue ;; /*) set -- "$@" "$(printf '%b' "$m")" ;; esac
+done </proc/mounts
+[ "$#" -gt 0 ] && df -kP "$@" 2>/dev/null`
+
 const LINUX_DF_SAFE = `if df -kPl / >/dev/null 2>&1; then df -kPl 2>/dev/null
 else
-awk '($1~/^\\/dev\\//&&$1!~/^\\/dev\\/loop/&&$3!~/^(tmpfs|devtmpfs|squashfs|overlay|nfs|nfs4|cifs|smb3|sshfs|fuse|9p|virtiofs|iso9660|udf|erofs|cramfs)/&&$2!~/^\\/(proc|sys|dev|run|snap|boot)(\\/|$)/){print $2}' /proc/mounts 2>/dev/null | while IFS= read -r _mp; do [ -n "$_mp" ] && df -kP "$_mp" 2>/dev/null; done | awk 'NR==1||!/^Filesystem/'
+${LINUX_DF_MOUNTS}
 fi`
 
-const LINUX_NVIDIA_CMD = `(if command -v timeout >/dev/null 2>&1; then timeout 2 nvidia-smi ${NVIDIA_QUERY} 2>/dev/null; else nvidia-smi ${NVIDIA_QUERY} 2>/dev/null; fi)`
+const LINUX_CPU_PATHS = `_cg=/sys/fs/cgroup
+_cp=$_cg/cpu; _ac=$_cg/cpuacct
+for _dir in "$_cg/cpu,cpuacct" "$_cg/cpuacct,cpu"; do
+  if [ -d "$_dir" ]; then _cp=$_dir; _ac=$_dir; break; fi
+done`
+
+const LINUX_NVIDIA_CMD = `(if timeout 1 true >/dev/null 2>&1; then timeout 2 nvidia-smi ${NVIDIA_QUERY} 2>/dev/null; else nvidia-smi ${NVIDIA_QUERY} 2>/dev/null; fi)`
 
 const LINUX = (o: ScriptOptions) => {
   const wantDisk = o.wantDisk !== false
@@ -108,9 +122,11 @@ const LINUX = (o: ScriptOptions) => {
     ...(wantNet ? ['netdev /proc/net/dev'] : []),
     ...(wantDisk ? ['mounts /proc/mounts'] : [])
   ]
-  const procAwk = `if command -v awk >/dev/null 2>&1; then
-awk 'BEGIN{n=split("${procPairs.join(' ')}",a," ");for(i=1;i<=n;i+=2){printf "\\n@@%s\\n",a[i];while((getline l<a[i+1])>0)print l;close(a[i+1])}}'
-else s stat; cat /proc/stat 2>/dev/null; s meminfo; cat /proc/meminfo 2>/dev/null; s diskstats; cat /proc/diskstats 2>/dev/null${wantNet ? '; s netdev; cat /proc/net/dev 2>/dev/null' : ''}${wantDisk ? '; s mounts; cat /proc/mounts 2>/dev/null' : ''}; fi`
+  const procAwk = `_pf="${procPairs.join(' ')}"
+if ! _PF="$_pf" awk 'BEGIN{n=split(ENVIRON["_PF"],a," ");for(i=1;i<=n;i+=2){printf "\\n@@%s\\n",a[i];while((getline l<a[i+1])>0)print l;close(a[i+1])}}' 2>/dev/null; then
+set -- $_pf
+while [ "$#" -gt 1 ]; do s "$1"; cat "$2" 2>/dev/null; shift 2; done
+fi`
 
   return `
 rf() {
@@ -137,10 +153,11 @@ s hostname; rf /proc/sys/kernel/hostname && printf '%s\\n' "$_v"
 s cpuinfo; grep -m1 -E '^(model name|Model|Hardware|cpu model)' /proc/cpuinfo 2>/dev/null
 s nproc; nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo` : ''}
 ${procAwk}
+${LINUX_CPU_PATHS}
 s intelgpu; igpu${o.first ? `
 _cg_u1=""
-if [ -r /sys/fs/cgroup/cpu.stat ]; then while read -r _k _val; do [ "$_k" = "usage_usec" ] && { _cg_u1="$_val"; break; }; done < /sys/fs/cgroup/cpu.stat 2>/dev/null
-elif [ -r /sys/fs/cgroup/cpuacct/cpuacct.usage ]; then rf /sys/fs/cgroup/cpuacct/cpuacct.usage && _cg_u1="$_v"; fi
+if [ -r "$_cg/cpu.max" ] && [ -r "$_cg/cpu.stat" ]; then while read -r _k _val; do [ "$_k" = "usage_usec" ] && { _cg_u1="$_val"; break; }; done < "$_cg/cpu.stat" 2>/dev/null
+elif [ -r "$_ac/cpuacct.usage" ]; then rf "$_ac/cpuacct.usage" && _cg_u1="$_v"; fi
 sleep 0.3
 s stat2; cat /proc/stat 2>/dev/null
 s intelgpu2; igpu` : ''}
@@ -180,21 +197,21 @@ done
 s cgroup
 cgk() { [ -r "$1" ]&&while read -r _k _val; do [ "$_k" = "$2" ]&&{ printf '%s=%s\\n' "$3" "$_val"; break; }; done < "$1" 2>/dev/null; }
 _cg_m=""
-if rf /sys/fs/cgroup/memory.max; then
+if rf $_cg/memory.max; then
 _cg_m="$_v"; printf 'memory.max=%s\\n' "$_v"
-[ "$_v" != "max" ]&&{ rf /sys/fs/cgroup/memory.current&&printf 'memory.current=%s\\n' "$_v"; cgk /sys/fs/cgroup/memory.stat file memory.stat.file; }
+[ "$_v" != "max" ]&&{ rf $_cg/memory.current&&printf 'memory.current=%s\\n' "$_v"; cgk $_cg/memory.stat file memory.stat.file; }
 fi
-if rf /sys/fs/cgroup/cpu.max; then
+if rf "$_cg/cpu.max"; then
 printf 'cpu.max=%s\\n' "$_v"
-case "$_v" in max*) ;; *) cgk /sys/fs/cgroup/cpu.stat usage_usec cpu.stat.usage_usec${o.first ? '; [ -n "$_cg_u1" ]&&printf \'cpu.stat.usage_usec1=%s\\n\' "$_cg_u1"' : ''} ;; esac
+case "$_v" in max*) ;; *) cgk "$_cg/cpu.stat" usage_usec cpu.stat.usage_usec${o.first ? '; [ -n "$_cg_u1" ]&&printf \'cpu.stat.usage_usec1=%s\\n\' "$_cg_u1"' : ''} ;; esac
 fi
-if [ -z "$_cg_m" ]&&rf /sys/fs/cgroup/memory/memory.limit_in_bytes; then
+if [ -z "$_cg_m" ]&&rf $_cg/memory/memory.limit_in_bytes; then
 printf 'memory.limit_in_bytes=%s\\n' "$_v"
-case "$_v" in 922337203685477*) ;; *) rf /sys/fs/cgroup/memory/memory.usage_in_bytes&&printf 'memory.usage_in_bytes=%s\\n' "$_v"; cgk /sys/fs/cgroup/memory/memory.stat cache memory.stat.cache ;; esac
+case "$_v" in 922337203685477*) ;; *) rf $_cg/memory/memory.usage_in_bytes&&printf 'memory.usage_in_bytes=%s\\n' "$_v"; cgk $_cg/memory/memory.stat cache memory.stat.cache ;; esac
 fi
-if rf /sys/fs/cgroup/cpu/cpu.cfs_quota_us; then
+if rf "$_cp/cpu.cfs_quota_us"; then
 printf 'cpu.cfs_quota_us=%s\\n' "$_v"
-case "$_v" in -*) ;; *) rf /sys/fs/cgroup/cpu/cpu.cfs_period_us&&printf 'cpu.cfs_period_us=%s\\n' "$_v"; rf /sys/fs/cgroup/cpuacct/cpuacct.usage&&printf 'cpuacct.usage=%s\\n' "$_v"${o.first ? '; [ -n "$_cg_u1" ]&&printf \'cpuacct.usage1=%s\\n\' "$_cg_u1"' : ''} ;; esac
+case "$_v" in -*) ;; *) rf "$_cp/cpu.cfs_period_us"&&printf 'cpu.cfs_period_us=%s\\n' "$_v"; rf "$_ac/cpuacct.usage"&&printf 'cpuacct.usage=%s\\n' "$_v"${o.first ? '; [ -n "$_cg_u1" ]&&printf \'cpuacct.usage1=%s\\n\' "$_cg_u1"' : ''} ;; esac
 fi
 s drm; for c in /sys/class/drm/card*/device/gpu_busy_percent; do rf "$c"&&printf '%s|%s\\n' "$c" "$_v"; done
 s tools; command -v nvidia-smi >/dev/null 2>&1&&echo nvidia-smi${o.nvidia ? `
@@ -217,13 +234,14 @@ rf() {
 _dm_u=$(uname -sm 2>/dev/null)
 _dm_awk=0; command -v awk >/dev/null 2>&1 && _dm_awk=1
 _dm_has_nv=0; command -v nvidia-smi >/dev/null 2>&1 && _dm_has_nv=1
-_dm_has_to=0; command -v timeout >/dev/null 2>&1 && _dm_has_to=1
+_dm_has_to=0; [ "$_dm_has_nv" = 1 ] && timeout 1 true >/dev/null 2>&1 && _dm_has_to=1
 _dm_df_local=0; df -kPl / >/dev/null 2>&1 && _dm_df_local=1
 _dm_rc6=""; _dm_freq=""; _dm_drm=""
 _dm_hw_cpu=0; _dm_hw_fast=""; _dm_hw_disk=""; _dm_hw_all=""; _dm_tz=""
 _dm_ps_mains=""; _dm_ps_bat=""
 case "$_dm_u" in
   Linux*)
+    ${LINUX_CPU_PATHS}
     for c in /sys/class/drm/card*; do
       [ -d "$c" ] || continue
       cn=\${c##*/}
@@ -341,7 +359,7 @@ esac
 _dm_linux_tick() {
   _first=$1 _stat=$2 _disk=$3 _net=$4 _temps=$5 _all=$6 _nv=$7
   _t0=$(date +%s.%N 2>/dev/null); _u0=""
-  case "$_t0" in ''|*[!0-9.]*|*.*.*) _t0="" ;; *.*) ;; *) _t0="" ;; esac
+  case "$_t0" in ''|.*|*.|*[!0-9.]*|*.*.*) _t0="" ;; *.*) ;; *) _t0="" ;; esac
   [ -z "$_t0" ] && rf /proc/uptime && _u0=\${_v%% *}
   printf '\\n@@uname\\n%s\\n' "$_dm_u"
   if [ "$_stat" = 1 ]; then
@@ -361,7 +379,7 @@ _dm_linux_tick() {
     [ "$_disk" = 1 ] && [ "$_all" = 0 ] && _hwd="$_dm_hw_disk"
     _tzl="$_dm_tz"
   fi
-  if [ "$_dm_awk" = 1 ]; then
+  if [ "$_dm_awk" = 1 ] &&
     _PF="$_pf" _HWF="$_hwf" _HWD="$_hwd" _TZL="$_tzl" awk 'BEGIN{
       pf=ENVIRON["_PF"]; hwf=ENVIRON["_HWF"]; hwd=ENVIRON["_HWD"]; tzl=ENVIRON["_TZL"];
       n=split(pf,a," ");
@@ -375,8 +393,9 @@ _dm_linux_tick() {
         printf "\\n@@thermal\\n";
         m=split(tzl,r,"\\n"); for(i=1;i<=m;i++){split(r[i],c,"|"); if(c[2]!="" && (getline v<c[2])>0){close(c[2]); printf "%s|%s\\n",c[1],v}}
       }
-    }'
+    }' 2>/dev/null; then :
   else
+    _dm_awk=0
     s stat; cat /proc/stat 2>/dev/null
     s meminfo; cat /proc/meminfo 2>/dev/null
     s diskstats; cat /proc/diskstats 2>/dev/null
@@ -407,10 +426,10 @@ _dm_linux_tick() {
   fi
   if [ "$_first" = 1 ]; then
     _cg_u1=""
-    if [ -r /sys/fs/cgroup/cpu.stat ]; then
-      while read -r _k _val; do [ "$_k" = "usage_usec" ] && { _cg_u1="$_val"; break; }; done < /sys/fs/cgroup/cpu.stat 2>/dev/null
-    elif [ -r /sys/fs/cgroup/cpuacct/cpuacct.usage ]; then
-      rf /sys/fs/cgroup/cpuacct/cpuacct.usage && _cg_u1="$_v"
+    if [ -r "$_cg/cpu.max" ] && [ -r "$_cg/cpu.stat" ]; then
+      while read -r _k _val; do [ "$_k" = "usage_usec" ] && { _cg_u1="$_val"; break; }; done < "$_cg/cpu.stat" 2>/dev/null
+    elif [ -r "$_ac/cpuacct.usage" ]; then
+      rf "$_ac/cpuacct.usage" && _cg_u1="$_v"
     fi
     sleep 0.3
     s stat2; cat /proc/stat 2>/dev/null
@@ -427,10 +446,7 @@ _dm_linux_tick() {
     if [ "$_dm_df_local" = 1 ]; then
       df -kPl 2>/dev/null
     else
-      _dm_m=$(awk '($1 ~ /^\\/dev\\// && $1 !~ /^\\/dev\\/loop/ && $3 !~ /^(tmpfs|devtmpfs|squashfs|overlay|nfs|nfs4|cifs|smb3|sshfs|fuse|9p|virtiofs|iso9660|udf|erofs|cramfs)/ && $2 !~ /^\\/(proc|sys|dev|run|snap|boot)(\\/|$)/) { print $2 }' /proc/mounts 2>/dev/null)
-      if [ -n "$_dm_m" ]; then
-        printf '%s\\n' "$_dm_m" | while IFS= read -r _mp; do [ -n "$_mp" ] && df -kP "$_mp" 2>/dev/null; done | awk 'NR==1 || !/^Filesystem/'
-      fi
+      ${LINUX_DF_MOUNTS}
     fi
   fi
   if [ -n "$_dm_ps_mains$_dm_ps_bat" ]; then
@@ -448,47 +464,47 @@ _dm_linux_tick() {
   fi
   s cgroup
   _cg_mmax=""
-  if rf /sys/fs/cgroup/memory.max; then
+  if rf $_cg/memory.max; then
     _cg_mmax="$_v"
     printf 'memory.max=%s\\n' "$_v"
     if [ "$_v" != "max" ]; then
-      rf /sys/fs/cgroup/memory.current && printf 'memory.current=%s\\n' "$_v"
-      if [ -r /sys/fs/cgroup/memory.stat ]; then
-        while read -r _k _val; do [ "$_k" = "file" ] && { printf 'memory.stat.file=%s\\n' "$_val"; break; }; done < /sys/fs/cgroup/memory.stat 2>/dev/null
+      rf $_cg/memory.current && printf 'memory.current=%s\\n' "$_v"
+      if [ -r $_cg/memory.stat ]; then
+        while read -r _k _val; do [ "$_k" = "file" ] && { printf 'memory.stat.file=%s\\n' "$_val"; break; }; done < $_cg/memory.stat 2>/dev/null
       fi
     fi
   fi
-  if rf /sys/fs/cgroup/cpu.max; then
+  if rf "$_cg/cpu.max"; then
     printf 'cpu.max=%s\\n' "$_v"
     case "$_v" in
       max*) ;;
       *)
-        if [ -r /sys/fs/cgroup/cpu.stat ]; then
-          while read -r _k _val; do [ "$_k" = "usage_usec" ] && { printf 'cpu.stat.usage_usec=%s\\n' "$_val"; break; }; done < /sys/fs/cgroup/cpu.stat 2>/dev/null
+        if [ -r "$_cg/cpu.stat" ]; then
+          while read -r _k _val; do [ "$_k" = "usage_usec" ] && { printf 'cpu.stat.usage_usec=%s\\n' "$_val"; break; }; done < "$_cg/cpu.stat" 2>/dev/null
         fi
         [ "$_first" = 1 ] && [ -n "$_cg_u1" ] && printf 'cpu.stat.usage_usec1=%s\\n' "$_cg_u1"
         ;;
     esac
   fi
-  if [ -z "$_cg_mmax" ] && rf /sys/fs/cgroup/memory/memory.limit_in_bytes; then
+  if [ -z "$_cg_mmax" ] && rf $_cg/memory/memory.limit_in_bytes; then
     printf 'memory.limit_in_bytes=%s\\n' "$_v"
     case "$_v" in
       922337203685477*) ;;
       *)
-        rf /sys/fs/cgroup/memory/memory.usage_in_bytes && printf 'memory.usage_in_bytes=%s\\n' "$_v"
-        if [ -r /sys/fs/cgroup/memory/memory.stat ]; then
-          while read -r _k _val; do [ "$_k" = "cache" ] && { printf 'memory.stat.cache=%s\\n' "$_val"; break; }; done < /sys/fs/cgroup/memory/memory.stat 2>/dev/null
+        rf $_cg/memory/memory.usage_in_bytes && printf 'memory.usage_in_bytes=%s\\n' "$_v"
+        if [ -r $_cg/memory/memory.stat ]; then
+          while read -r _k _val; do [ "$_k" = "cache" ] && { printf 'memory.stat.cache=%s\\n' "$_val"; break; }; done < $_cg/memory/memory.stat 2>/dev/null
         fi
         ;;
     esac
   fi
-  if rf /sys/fs/cgroup/cpu/cpu.cfs_quota_us; then
+  if rf "$_cp/cpu.cfs_quota_us"; then
     printf 'cpu.cfs_quota_us=%s\\n' "$_v"
     case "$_v" in
       -*) ;;
       *)
-        rf /sys/fs/cgroup/cpu/cpu.cfs_period_us && printf 'cpu.cfs_period_us=%s\\n' "$_v"
-        rf /sys/fs/cgroup/cpuacct/cpuacct.usage && printf 'cpuacct.usage=%s\\n' "$_v"
+        rf "$_cp/cpu.cfs_period_us" && printf 'cpu.cfs_period_us=%s\\n' "$_v"
+        rf "$_ac/cpuacct.usage" && printf 'cpuacct.usage=%s\\n' "$_v"
         [ "$_first" = 1 ] && [ -n "$_cg_u1" ] && printf 'cpuacct.usage1=%s\\n' "$_cg_u1"
         ;;
     esac
@@ -505,7 +521,7 @@ _dm_linux_tick() {
   fi
   if [ -n "$_t0" ]; then
     _t1=$(date +%s.%N 2>/dev/null)
-    case "$_t1" in ''|*[!0-9.]*|*.*.*) ;; *.*) s exect; printf '%s %s\\n' "$_t0" "$_t1" ;; esac
+    case "$_t1" in ''|.*|*.|*[!0-9.]*|*.*.*) ;; *.*) s exect; printf '%s %s\\n' "$_t0" "$_t1" ;; esac
   elif [ -n "$_u0" ] && rf /proc/uptime; then
     _u1=\${_v%% *}
     [ -n "$_u1" ] && { s execup; printf '%s %s\\n' "$_u0" "$_u1"; }
@@ -546,42 +562,34 @@ export const MACOS_REMOTE_CPU_PY = [
   '  libc.vm_deallocate(tp, ctypes.cast(info, ctypes.c_void_p), cnt.value * 4)',
   '  return rows',
   'c1 = read_cpu()',
-  'if c1:',
-  '  print("\\n@@maccpu\\n" + "\\n".join(c1))',
-  '  if first:',
-  '    time.sleep(0.25)',
-  '    c2 = read_cpu()',
-  '    if c2: print("\\n@@maccpu2\\n" + "\\n".join(c2))'
+  'if not c1: sys.exit(1)',
+  'print("\\n@@maccpu\\n" + "\\n".join(c1))',
+  'if first:',
+  '  time.sleep(0.25)',
+  '  c2 = read_cpu()',
+  '  if c2: print("\\n@@maccpu2\\n" + "\\n".join(c2))'
 ].join('\n')
 
+export function persistentDarwinTickCommand(o: ScriptOptions): string {
+  return `_dm_darwin_tick ${+o.first} ${+(o.staticInfo !== false)} ${+(o.wantDisk !== false)} ${+(o.wantNetwork !== false)} ${+(o.wantTemps !== false)}`
+}
+
 const DARWIN = (o: ScriptOptions) => {
-  const wantStatic = o.staticInfo !== false
-  const wantDisk = o.wantDisk !== false
-  const wantNet = o.wantNetwork !== false
-  const wantTemps = o.wantTemps !== false
-  // Combine host_processor_info CPU tick reading and IOHID/AppleSMC into ONE single Python invocation
-  // when no CLI probe is present, avoiding double Python cold starts on remote macOS.
+  // perf(darwin): retain the probes and heredocs in the same shell that runs the first sample.
   const combinedPy = MACOS_IOHID_PY.replace(
     'print(json.dumps(out))',
-    `print("iohid|" + json.dumps(out)) if out else None\n${MACOS_REMOTE_CPU_PY}`
+    `if out: print("iohid|" + json.dumps(out))\n${MACOS_REMOTE_CPU_PY}\nif not out: sys.exit(3)`
   )
   return `
-_dm_t0=""
-if command -v perl >/dev/null 2>&1; then _dm_t0=$(perl -MTime::HiRes=time -e 'printf "%.6f", time' 2>/dev/null); fi${wantStatic ? `
-s sw; sw_vers -productVersion 2>/dev/null
-s sysctl; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string vm.loadavg kern.boottime kern.hostname hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu kern.memorystatus_vm_pressure_level 2>/dev/null` : `
-s sysctl; sysctl vm.loadavg kern.memorystatus_vm_pressure_level 2>/dev/null`}
-s vmstat; vm_stat 2>/dev/null
-s swap; sysctl vm.swapusage 2>/dev/null${wantDisk ? `
-s mounts; /sbin/mount 2>/dev/null
-s df; df -kP 2>/dev/null` : ''}
-s batt; pmset -g batt 2>/dev/null
-_dm_got_cpu=0
-_dm_got_temp=0
-s probe
-if [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v smctemp >/dev/null 2>&1; then echo "smctemp|$(smctemp -c 2>/dev/null)|$(smctemp -g 2>/dev/null)"; _dm_got_temp=1
-elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v macmon >/dev/null 2>&1; then echo "macmon|$(macmon pipe -s 1 -i 200 2>/dev/null | head -n 1)"; _dm_got_temp=1
-elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v osx-cpu-temp >/dev/null 2>&1; then echo "osx-cpu-temp|$(osx-cpu-temp 2>/dev/null)|"; _dm_got_temp=1
+_dm_clock=none
+if [ -n "$ZSH_VERSION" ] && zmodload zsh/datetime 2>/dev/null && [ -n "$EPOCHREALTIME" ]; then
+  _dm_clock=zsh
+elif command -v perl >/dev/null 2>&1; then _dm_clock=perl
+fi
+_dm_probe=""
+if command -v smctemp >/dev/null 2>&1; then _dm_probe=smctemp
+elif command -v macmon >/dev/null 2>&1; then _dm_probe=macmon
+elif command -v osx-cpu-temp >/dev/null 2>&1; then _dm_probe=osx-cpu-temp
 fi
 py=""
 for p in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
@@ -595,39 +603,81 @@ if [ -z "$py" ] && [ -x /usr/bin/python3 ]; then
     [ -n "$devdir" ] && [ -x "$devdir/usr/bin/python3" ] && py=/usr/bin/python3
   fi
 fi
+_dm_darwin_tick() {
+_dm_t0=""
+case "$_dm_clock" in
+  zsh) _dm_t0=$EPOCHREALTIME ;;
+  perl) _dm_t0=$(perl -MTime::HiRes=time -e 'printf "%.6f", time' 2>/dev/null) ;;
+esac
+s uname; printf '%s\\n' "$_dm_mac"
+if [ "$2" = 1 ]; then
+s sw; sw_vers -productVersion 2>/dev/null
+s sysctl; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string vm.loadavg kern.boottime kern.hostname hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu kern.memorystatus_vm_pressure_level 2>/dev/null
+else
+s sysctl; sysctl vm.loadavg kern.memorystatus_vm_pressure_level 2>/dev/null
+fi
+s vmstat; vm_stat 2>/dev/null
+s swap; sysctl vm.swapusage 2>/dev/null
+if [ "$3" = 1 ]; then
+s mounts; /sbin/mount 2>/dev/null
+s df; df -kPl 2>/dev/null || df -kP / /System/Volumes/Data 2>/dev/null
+fi
+s batt; pmset -g batt 2>/dev/null
+_dm_got_cpu=0
+_dm_got_temp=0
+s probe
+case "$5:$_dm_probe" in
+  1:smctemp)
+    _c=$(smctemp -c 2>/dev/null); _g=$(smctemp -g 2>/dev/null)
+    if [ -n "$_c$_g" ]; then printf 'smctemp|%s|%s\\n' "$_c" "$_g"; _dm_got_temp=1; fi ;;
+  1:macmon)
+    _m=$(macmon pipe -s 1 -i 200 2>/dev/null | head -n 1)
+    if [ -n "$_m" ]; then printf 'macmon|%s\\n' "$_m"; _dm_got_temp=1; fi ;;
+  1:osx-cpu-temp)
+    _c=$(osx-cpu-temp 2>/dev/null)
+    if [ -n "$_c" ]; then printf 'osx-cpu-temp|%s|\\n' "$_c"; _dm_got_temp=1; fi ;;
+esac
 if [ -n "$py" ]; then
-  _dm_got_cpu=1
-  if [ "${wantTemps ? '1' : '0'}" = 1 ] && [ "$_dm_got_temp" = 0 ]; then
-    "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_IOHID__' 2>/dev/null
+  if [ "$5" = 1 ] && [ "$_dm_got_temp" = 0 ]; then
+    "$py" - "$1" <<'__DEVMON_IOHID__' 2>/dev/null
 ${combinedPy}
 __DEVMON_IOHID__
+    case $? in 0) _dm_got_cpu=1; _dm_got_temp=1 ;; 3) _dm_got_cpu=1 ;; esac
   else
-    "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_MACCPU__' 2>/dev/null
+    "$py" - "$1" <<'__DEVMON_MACCPU__' 2>/dev/null
 ${MACOS_REMOTE_CPU_PY}
 __DEVMON_MACCPU__
+    [ $? = 0 ] && _dm_got_cpu=1
   fi
-elif [ "${wantTemps ? '1' : '0'}" = 1 ] && [ "$_dm_got_temp" = 0 ] && [ -x /usr/bin/osascript ]; then
+fi
+if [ "$5" = 1 ] && [ "$_dm_got_temp" = 0 ] && [ -x /usr/bin/osascript ]; then
   io_out=$(/usr/bin/osascript -l JavaScript <<'__DEVMON_IOHID_JXA__' 2>/dev/null
 ${MACOS_IOHID_JXA}
 __DEVMON_IOHID_JXA__
   )
-  [ -n "$io_out" ] && [ "$io_out" != "[]" ] && echo "iohid|$io_out"
+  if [ -n "$io_out" ] && [ "$io_out" != "[]" ]; then s probe; printf 'iohid|%s\\n' "$io_out"; fi
 fi
 if [ "$_dm_got_cpu" = 0 ]; then
-  s pscpu; ps -A -o %cpu= 2>/dev/null | awk '{s+=$1} END {print s+0}'
-fi${wantNet ? `
-s netstat; netstat -ibn 2>/dev/null` : ''}
-s gpu; ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null | grep -o '"Device Utilization %"=[0-9]*' | head -n 1
+  s pscpu; ps -A -o %cpu= 2>/dev/null
+fi
+if [ "$4" = 1 ]; then s netstat; netstat -ibn 2>/dev/null; fi
+s gpu; ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null | grep -o '"Device Utilization %"[[:space:]]*=[[:space:]]*[0-9]*' | head -n 1
 if [ -n "$_dm_t0" ]; then
-  _dm_t1=$(perl -MTime::HiRes=time -e 'printf "%.6f", time' 2>/dev/null)
+  case "$_dm_clock" in
+    zsh) _dm_t1=$EPOCHREALTIME ;;
+    perl) _dm_t1=$(perl -MTime::HiRes=time -e 'printf "%.6f", time' 2>/dev/null) ;;
+  esac
   [ -n "$_dm_t1" ] && { s exect; printf '%s %s\\n' "$_dm_t0" "$_dm_t1"; }
-fi`
+fi
+s end
+}
+${persistentDarwinTickCommand(o)}`
 }
 
 const LINUX_TIMER_START = `t0=$(date +%s.%N 2>/dev/null)
 u0=""
 case "$t0" in
-  ''|*[!0-9.]*|*.*.*) t0="" ;;
+  ''|.*|*.|*[!0-9.]*|*.*.*) t0="" ;;
   *.*) ;;
   *) t0="" ;;
 esac
@@ -637,7 +687,7 @@ fi`
 
 const LINUX_TIMER_END = `if [ -n "$t0" ]; then
   t1=$(date +%s.%N 2>/dev/null)
-  case "$t1" in ''|*[!0-9.]*|*.*.*) ;; *.*) s exect; printf '%s %s\\n' "$t0" "$t1" ;; esac
+  case "$t1" in ''|.*|*.|*[!0-9.]*|*.*.*) ;; *.*) s exect; printf '%s %s\\n' "$t0" "$t1" ;; esac
 elif [ -n "$u0" ] && [ -r /proc/uptime ]; then
   { read -r u1 _ < /proc/uptime; } 2>/dev/null || u1=""
   [ -n "$u1" ] && { s execup; printf '%s %s\\n' "$u0" "$u1"; }
@@ -656,26 +706,24 @@ s end
 `
   }
   if (o.os === 'darwin') {
-    const unameLine = o.staticInfo === false ? `s uname; printf 'Darwin\\n'` : `s uname; uname -sm`
     return `export LC_ALL=C
 s() { printf '\\n@@%s\\n' "$1"; }
-${unameLine}${DARWIN(o)}
-s end
+_dm_mac=$(uname -sm)${DARWIN(o)}
 `
   }
   return `export LC_ALL=C
 s() { printf '\\n@@%s\\n' "$1"; }
 u=$(uname -sm)
-s uname; printf '%s\\n' "$u"
 case "$u" in
-  Darwin*)${DARWIN(o)}
+  Darwin*) _dm_mac="$u"${DARWIN(o)}
     ;;
   *)
+s uname; printf '%s\\n' "$u"
 ${LINUX_TIMER_START}${LINUX(o)}
 ${LINUX_TIMER_END}
+s end
     ;;
 esac
-s end
 `
 }
 
@@ -734,7 +782,7 @@ export function parseSections(text: string): Map<string, string> {
   const out = new Map<string, string>()
   let key: string | null = null
   let buf: string[] = []
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
     const m = /^@@([\w-]+)$/.exec(line)
     if (m) {
       if (key) out.set(key, buf.join('\n').trim())
@@ -943,7 +991,7 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
           ? { kind: 'intel' as const, name: 'Intel GPU', util: intelUtil, freqMhz: intelCur.freqMhz, tempC: gpuTempC }
           : null)
 
-  const net = sec.has('netdev') ? parseNetDev(sec.get('netdev') ?? '') : (prev?.net ?? [])
+  const net = sec.has('netdev') ? parseNetDev(sec.get('netdev') ?? '') : []
   const disk = parseDiskstats(sec.get('diskstats') ?? '')
   const rates = sec.has('netdev') && prev && prev.net.length && dt > 0 ? netRates(prev.net, net, (now - prev.at) / 1000) : []
   const io = prev ? ioRate(prev.disk, disk, (now - prev.at) / 1000) : null
@@ -989,7 +1037,7 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
     os: 'linux',
     arch,
     shellFlavor: busybox ? 'busybox' : 'posix-gnu',
-    cgroupQuota: mem?.quota === 'cgroup' && cg.version !== 'none' ? cg.version : 'none',
+    cgroupQuota: mem?.quota === 'cgroup' || validCpuLimit != null ? cg.version : 'none',
     thermalSource: hw.length ? 'hwmon' : zones.length ? 'thermal-zone' : nvidia?.tempC != null ? 'nvidia' : 'none',
     gpuSource: hasNvidia ? 'nvidia' : drm.length ? 'amd-drm' : intelCur ? 'intel-drm' : 'none',
     hasBattery: !!battery,
@@ -1036,8 +1084,9 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
   const firstMacCpu = sec.has('maccpu2') ? parseMacCpuTicks(sec.get('maccpu') ?? '') : null
   const prevMacCpu = firstMacCpu ?? prev?.macCpu ?? null
   const kernelCpu = curMacCpu && prevMacCpu ? macCpuDelta(prevMacCpu, curMacCpu) : null
-  const cpuSum = Number(sec.get('pscpu'))
-  const cpuPct = kernelCpu ? kernelCpu.pct : Number.isFinite(cpuSum) && sec.has('pscpu') ? Math.min(100, cpuSum / ncpu) : null
+  const psCpu = sec.get('pscpu')?.trim()
+  const cpuSum = psCpu ? psCpu.split(/\s+/).reduce((sum, value) => sum + Number(value), 0) : NaN
+  const cpuPct = kernelCpu ? kernelCpu.pct : Number.isFinite(cpuSum) ? Math.min(100, cpuSum / ncpu) : null
 
   let disks: Metrics['disks']
   let virtualFiltered: number
@@ -1059,7 +1108,7 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
       seen.add(macDiskKey(primary.dev, primary.sizeBytes, primary.availBytes))
       disks.push({
         mount: '/',
-        fs: 'apfs',
+        fs: mounts.get(primary.mount)?.fs ?? 'apfs',
         dev: primary.dev.replace(/^\/dev\//, ''),
         sizeBytes: primary.sizeBytes,
         usedBytes: Math.max(0, primary.sizeBytes - primary.availBytes),
@@ -1073,7 +1122,7 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
       seen.add(k)
       disks.push({
         mount: d.mount,
-        fs: 'apfs',
+        fs: mounts.get(d.mount.trim().normalize('NFC'))?.fs ?? 'apfs',
         dev: d.dev.replace(/^\/dev\//, ''),
         sizeBytes: d.sizeBytes,
         usedBytes: Math.max(0, d.sizeBytes - d.availBytes),
@@ -1118,7 +1167,7 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
   const brand = sc['machdep.cpu.brand_string'] ?? cached?.cpuModel ?? ''
   const gpuUtil = parseIoregGpu(sec.get('gpu') ?? '')
   const gpuTempC = selectComponentTemp(temps, 'gpu')
-  const nics = sec.has('netstat') ? parseNetstatIb(sec.get('netstat') ?? '').filter((n) => isPhysicalMacNic(n.iface)) : (prev?.net ?? [])
+  const nics = sec.has('netstat') ? parseNetstatIb(sec.get('netstat') ?? '').filter((n) => isPhysicalMacNic(n.iface)) : []
   const rates = sec.has('netstat') && prev && prev.net.length ? netRates(prev.net, nics, (now - prev.at) / 1000) : []
   const apple = /Apple/.test(brand)
 
@@ -1286,7 +1335,7 @@ export function metricsFromWinJson(
     ? data.nics
         .filter((n) => n && n.i)
         .map((n) => ({ iface: String(n.i), rx: Number(n.r ?? 0), tx: Number(n.t ?? 0) }))
-    : (prev?.net ?? [])
+    : []
   const rates = Array.isArray(data.nics) && prev && prev.net.length ? netRates(prev.net, nics, (now - prev.at) / 1000) : []
   const osLabel = windowsLabel(String(data.osVer ?? ''))
   const cores = Math.max(1, Math.round(Number(data.cores) || 1))

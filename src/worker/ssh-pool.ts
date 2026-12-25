@@ -137,7 +137,7 @@ export class PersistentSshSession {
       if (this.child === c) this.failAll(null, false, err.code === 'ENOENT')
     })
     c.on('close', (code) => {
-      if (this.child === c) this.failAll(code, false, false)
+      if (this.child === c) this.failAll(code === 0 ? null : code, false, false)
     })
     return { child: c, missing: false }
   }
@@ -234,7 +234,7 @@ export class PersistentSshSession {
     }
     if (this.queue.length === 0) this.stderrBuf = ''
     const token = randomBytes(4).toString('hex')
-    const marker = `@@DM_FRAME_${++this.seq}_${token}@@`
+    const marker = `@@DM_${++this.seq}_${token}@@`
     const startedAt = performance.now()
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -243,7 +243,7 @@ export class PersistentSshSession {
       }, timeoutMs)
       const item: PendingCommand = { marker, startedAt, timeoutMs, timer, resolve }
       this.queue.push(item)
-      const payload = `${script}\nprintf '\\n%s:%d\\n' '${marker}' "$?"\n`
+      const payload = `${script}\nprintf '\\n${marker}:%d\\n' "$?"\n`
       try {
         child.stdin!.write(payload)
       } catch {
@@ -279,8 +279,8 @@ export function defaultPersistentSshArgs(dest: string): { cmd: string; args: str
       '-o', 'LogLevel=ERROR',
       '--',
       dest,
-      'sh',
-      '-s'
+      // perf(ssh): probe Darwin before reading stdin so exec cannot discard buffered frames.
+      `sh -c 'if [ "$(uname -s 2>/dev/null)" = Darwin ] && [ -x /bin/zsh ] && /bin/zsh --emulate sh -f -c "zmodload zsh/datetime" </dev/null 2>/dev/null; then exec /bin/zsh --emulate sh -f -s; fi; exec sh -s'`
     ]
   }
 }

@@ -4,7 +4,11 @@
 // after a quiet minute.
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { track } from '../exec.ts'
+
+export const PS_UTF8 = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ProgressPreference='SilentlyContinue'"
 
 export const PS_IDLE_MS = 45_000
 export const MAX_PS_BUFFER_BYTES = 4 * 1024 * 1024
@@ -20,6 +24,7 @@ export class PowerShellHelper {
   private buf = ''
   private queue: Pending[] = []
   private seq = 0
+  private closed = false
   private idle: ReturnType<typeof setTimeout> | null = null
 
   private readonly exe: string
@@ -27,22 +32,25 @@ export class PowerShellHelper {
   private readonly idleMs: number
 
   constructor(
-    exe = 'powershell.exe',
+    exe?: string,
     spawnArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
     idleMs = PS_IDLE_MS
   ) {
-    this.exe = exe
+    const system = process.env.SystemRoot
+    this.exe = exe ?? (system && !existsSync(join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')) ? 'pwsh.exe' : 'powershell.exe')
     this.spawnArgs = spawnArgs
     this.idleMs = idleMs
   }
 
   private start(): ChildProcess | null {
+    if (this.closed) return null
     if (this.child) return this.child
     let c: ChildProcess
     try {
       c = spawn(this.exe, this.spawnArgs, {
         stdio: ['pipe', 'pipe', 'ignore'],
-        windowsHide: true
+        windowsHide: true,
+        env: { ...process.env, TERM: 'dumb' }
       })
     } catch {
       return null
@@ -122,7 +130,7 @@ export class PowerShellHelper {
       const item: Pending = { marker, resolve, timer }
       this.queue.push(item)
       try {
-        c.stdin!.write(`try { ${command} } catch { }; Write-Output '${marker}'\n`)
+        c.stdin!.write(`${PS_UTF8}; try { ${command} } catch { }; Write-Output '${marker}'\n`)
       } catch {
         const idx = this.queue.indexOf(item)
         if (idx >= 0) this.queue.splice(idx, 1)
@@ -131,6 +139,22 @@ export class PowerShellHelper {
         resolve(null)
       }
     })
+  }
+
+  async close(): Promise<void> {
+    this.closed = true
+    const c = this.child
+    if (!c) return
+    const closed = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 500)
+      timer.unref?.()
+      c.once('close', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    this.stop()
+    await closed
   }
 
   stop(): void {
