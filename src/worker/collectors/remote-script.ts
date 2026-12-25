@@ -748,6 +748,8 @@ export interface RemoteCounters {
   staticInfo?: RemoteStaticInfo
   cachedDisks?: { at: number; list: DiskInfo[]; filtered: number }
   cachedDiskTemps?: TempReading[]
+  gpuName?: string
+  hasHybridDgpu?: boolean
 }
 
 export interface RemoteResult {
@@ -902,13 +904,17 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
   const intelUtil = intelCur && intelPrev ? intelGpuUtil(intelPrev.rc6Ms, intelCur.rc6Ms, intelDtMs) : null
   const gpuTempC = selectComponentTemp(temps, 'gpu')
   const tools = (sec.get('tools') ?? '').split('\n').map((s) => s.trim())
+  const hasNvidia = tools.includes('nvidia-smi') || !!nvidia || !!prev?.hasHybridDgpu
+  const isHybridDgpu = hasNvidia && !!battery
   const gpu =
     nvidia ??
-    (drm.length
-      ? { kind: 'amd' as const, name: 'AMD GPU', util: Math.max(...drm), tempC: gpuTempC }
-      : intelCur
-        ? { kind: 'intel' as const, name: 'Intel GPU', util: intelUtil, freqMhz: intelCur.freqMhz, tempC: gpuTempC }
-        : null)
+    (!sec.has('nvidia') && (isHybridDgpu || prev?.hasHybridDgpu)
+      ? { kind: 'nvidia' as const, name: prev?.gpuName ?? 'NVIDIA GPU', util: null, paused: true, oneShotAt: null }
+      : drm.length
+        ? { kind: 'amd' as const, name: 'AMD GPU', util: Math.max(...drm), tempC: gpuTempC }
+        : intelCur
+          ? { kind: 'intel' as const, name: 'Intel GPU', util: intelUtil, freqMhz: intelCur.freqMhz, tempC: gpuTempC }
+          : null)
 
   const net = sec.has('netdev') ? parseNetDev(sec.get('netdev') ?? '') : (prev?.net ?? [])
   const disk = parseDiskstats(sec.get('diskstats') ?? '')
@@ -952,7 +958,6 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
     cores: Math.round(cores2) || nproc,
     hostname
   }
-  const hasNvidia = tools.includes('nvidia-smi')
   const caps: Partial<HostCapabilities> = {
     os: 'linux',
     arch,
@@ -961,8 +966,9 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
     thermalSource: hw.length ? 'hwmon' : zones.length ? 'thermal-zone' : nvidia?.tempC != null ? 'nvidia' : 'none',
     gpuSource: hasNvidia ? 'nvidia' : drm.length ? 'amd-drm' : intelCur ? 'intel-drm' : 'none',
     hasBattery: !!battery,
-    hasHybridDgpu: hasNvidia && !!battery
+    hasHybridDgpu: isHybridDgpu
   }
+  const gpuName = nvidia?.name ?? prev?.gpuName
   return {
     metrics,
     info,
@@ -977,7 +983,9 @@ export function metricsFromSections(sec: Map<string, string>, prev: RemoteCounte
       uptimeSec,
       ...(nextStatic ? { staticInfo: nextStatic } : {}),
       ...(nextCachedDisks ? { cachedDisks: nextCachedDisks } : {}),
-      ...(cachedDiskTemps?.length ? { cachedDiskTemps } : {})
+      ...(cachedDiskTemps?.length ? { cachedDiskTemps } : {}),
+      ...(gpuName ? { gpuName } : {}),
+      ...(isHybridDgpu ? { hasHybridDgpu: true } : {})
     },
     darwin: false,
     wsl,
@@ -1119,6 +1127,7 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
       }
     : cached
 
+  const gpuTempDormant = apple && gpuTempC == null && thermalSource !== 'none' && probeKind !== 'osx-cpu-temp' && temps.length > 0
   const metrics: Metrics = {
     at: now,
     cpu: cpuPct,
@@ -1129,7 +1138,15 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
     temps,
     disks,
     virtualFiltered,
-    gpu: apple && gpuUtil != null ? { kind: 'apple', name: `${cLabel} GPU`, util: gpuUtil, ...(gpuTempC != null ? { tempC: gpuTempC } : {}) } : null,
+    gpu:
+      apple && gpuUtil != null
+        ? {
+            kind: 'apple',
+            name: `${cLabel} GPU`,
+            util: gpuUtil,
+            ...(gpuTempC != null ? { tempC: gpuTempC } : gpuTempDormant ? { tempDormant: true } : {})
+          }
+        : null,
     battery: batt.battery,
     net: rates[0] ? { rxBps: rates[0].rxBps, txBps: rates[0].txBps, iface: rates[0].iface } : null,
     io: null,

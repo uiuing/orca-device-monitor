@@ -43,6 +43,8 @@ type Probe = 'smctemp' | 'macmon' | 'osx-cpu-temp' | null
 interface MacTempRead {
   source: 'macos-probe' | 'macos-iohid' | 'none'
   temps: TempReading[]
+  /** True when Apple Silicon GPU die sensors are hardware-present but currently power-gated at idle. */
+  gpuTempDormant: boolean
 }
 
 /** A cached command result, refreshed when older than `maxAge` seconds. */
@@ -354,24 +356,38 @@ export class DarwinLocal implements LocalCollector {
     return parseOsxCpuTemp((await run('osx-cpu-temp', [], { timeoutMs: 2000 })).stdout)
   }
 
-  private async readTemps(now: number, wantAllSensors: boolean): Promise<MacTempRead> {
+  private async readTemps(now: number, wantAllSensors: boolean, apple: boolean): Promise<MacTempRead> {
     const probe = await this.findProbe()
     if (probe && !wantAllSensors) {
       const pt = await this.readCliProbe(probe)
       const list: TempReading[] = []
       if (pt?.cpu != null) list.push({ src: 'cpu', label: `CPU · ${probe}`, c: pt.cpu })
       if (pt?.gpu != null) list.push({ src: 'gpu', label: `GPU · ${probe}`, c: pt.gpu })
-      if (list.length) return { source: 'macos-probe', temps: list }
+      if (list.length) {
+        return {
+          source: 'macos-probe',
+          temps: list,
+          gpuTempDormant: apple && probe !== 'osx-cpu-temp' && pt?.gpu == null
+        }
+      }
     }
     // Prefer persistent lightweight AppleSMC/IOKit Python helper (~3–5 ms steady-state, 0 subprocess spawns).
     const py = await this.getPython()
     if (py) {
-      const list = await this.helper.readTemps(py, wantAllSensors)
-      if (list && list.length) return { source: 'macos-iohid', temps: list }
+      const res = await this.helper.readTemps(py, wantAllSensors)
+      if (res && res.temps.length) {
+        return { source: 'macos-iohid', temps: res.temps, gpuTempDormant: res.gpuTempDormant }
+      }
     }
     const iohid = await this.iohid.read(now)
-    if (iohid.length) return { source: 'macos-iohid', temps: iohid }
-    return { source: 'none', temps: [] }
+    if (iohid.length) {
+      return {
+        source: 'macos-iohid',
+        temps: iohid,
+        gpuTempDormant: apple && !iohid.some((x) => x.src === 'gpu')
+      }
+    }
+    return { source: 'none', temps: [], gpuTempDormant: false }
   }
 
   private async readPower(now: number): Promise<{ battery: BatteryInfo | null; ac: boolean }> {
@@ -437,19 +453,19 @@ export class DarwinLocal implements LocalCollector {
       }),
       this.readPower(now),
       wantTemps
-        ? this.temps.get(now, 15, async () => {
+        ? this.temps.get(now, o.panelOpen ? 4 : 15, async () => {
             this.lastTempsFull = wantAllSensors
-            return this.readTemps(now, wantAllSensors)
+            return this.readTemps(now, wantAllSensors, apple)
           })
         : Promise.resolve<MacTempRead | null>(null),
       apple && o.panelOpen
-        ? this.gpu.get(now, 10, async () => parseIoregGpu((await run('ioreg', ['-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], { timeoutMs: 3000 })).stdout))
+        ? this.gpu.get(now, 4, async () => parseIoregGpu((await run('ioreg', ['-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], { timeoutMs: 3000 })).stdout))
         : Promise.resolve<number | null>(null),
       this.disks.get(now, o.diskMaxAgeSec, () => this.readDisks(wantTemps)),
       o.panelOpen && o.wantNetwork ? run('netstat', ['-ibn'], { timeoutMs: 2500 }) : Promise.resolve(null)
     ])
 
-    const tempRead: MacTempRead = tr ?? { source: 'none', temps: [] }
+    const tempRead: MacTempRead = tr ?? { source: 'none', temps: [], gpuTempDormant: false }
     const temps = tempRead.temps
     const gpuTempC = selectComponentTemp(temps, 'gpu')
     let net: Metrics['net'] = null
@@ -470,7 +486,14 @@ export class DarwinLocal implements LocalCollector {
       temps,
       disks: disks?.list ?? [],
       virtualFiltered: disks?.filtered ?? 0,
-      gpu: apple ? { kind: 'apple', name: `${info.chipLabel} GPU`, util: gpuUtil, ...(gpuTempC != null ? { tempC: gpuTempC } : {}) } : null,
+      gpu: apple
+        ? {
+            kind: 'apple',
+            name: `${info.chipLabel} GPU`,
+            util: gpuUtil,
+            ...(gpuTempC != null ? { tempC: gpuTempC } : tempRead.gpuTempDormant ? { tempDormant: true } : {})
+          }
+        : null,
       battery: pw.battery,
       net,
       io: null,

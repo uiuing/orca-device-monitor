@@ -83,6 +83,8 @@ export interface GpuInfo {
   powerMaxW?: number | null
   freqMhz?: number | null
   tempC?: number | null
+  /** True when the GPU has hardware die thermal sensors that are currently power-gated while idle. */
+  tempDormant?: boolean
   /** Per-device breakdown when multiple GPUs are present (e.g. multi-GPU NVIDIA servers). */
   gpus?: GpuDeviceInfo[]
   /** Polling is paused to keep a hybrid dGPU asleep. */

@@ -172,6 +172,16 @@ function tempPill(src: 'cpu' | 'gpu', c: number | null): string {
   return `<span class="dm-temp-pill num sev-${sev}" data-temp-src="${src}" title="${esc(`${label} · ${src.toUpperCase()} ${T(c)}`)}">${therm}${T(c)}</span>`
 }
 
+/** GPU temperature pill: live °C when active, or restrained dormant badge when hardware power-gates GPU die sensors at idle. */
+function gpuTempPill(h: HostView): string {
+  const c = gpuTemp(h)
+  if (c != null) return tempPill('gpu', c)
+  if (h.metrics?.gpu?.tempDormant) {
+    return `<span class="dm-temp-pill is-dormant" data-temp-src="gpu" data-temp-state="dormant" title="${esc(L('GPU 温度 · GPU 已断电休眠（空闲时硬件关闭温度传感器）', 'GPU Temp · GPU power-gated (idle; hardware thermal sensor off)'))}">${L('休眠', 'Idle')}</span>`
+  }
+  return ''
+}
+
 /** Renders the readout inside a dynamic metric tile (live by default; historical `HH:MM · val` on hover). */
 export function sparkValInner(h: HostView, metric: SparkMetric, tall = false): string {
   const data = computeSparkData(h, metric, tall)
@@ -498,7 +508,7 @@ function overviewCard(h: HostView): string {
         tiles.push(`<div class="dm-tile" data-k="gpu">
           <div class="dm-tile-top">
             <span class="dm-tile-lb">${ic('gpu', 12)}GPU</span>
-            ${tempPill('gpu', gpuTemp(h))}
+            ${gpuTempPill(h)}
           </div>
           <div class="dm-tile-val" data-spark-val="${esc(h.id)}:gpu">${sparkValInner(h, 'gpu', false)}</div>
           ${sparkWrap(h, 'gpu', false)}
@@ -612,7 +622,12 @@ export function overviewListInner(): string {
           s += compactCell(pct(mp), sevOf(S.prefs, 'memory', mp))
           if (showDisk) s += dp != null ? compactCell(`${Math.round(dp)}%`, sevOf(S.prefs, 'disk', effectiveDiskPct(d!))) : compactCell('—', 'ok', true)
           s += ct != null ? compactCell(T(ct), tempSevOf('cpu', ct, S.prefs), false, `CPU ${T(ct)}`) : compactCell('—', 'ok', true)
-          const gpuTitle = gt != null ? `GPU ${pct(m.gpu?.util)} · GPU ${T(gt)}` : ''
+          const gpuTitle =
+            gt != null
+              ? `GPU ${pct(m.gpu?.util)} · GPU ${T(gt)}`
+              : m.gpu?.tempDormant
+                ? `GPU ${pct(m.gpu?.util)} · ${L('GPU 已断电休眠', 'GPU power-gated (idle)')}`
+                : ''
           s += m.gpu ? (m.gpu.paused ? compactCell(L('停', 'off'), 'ok', true) : compactCell(pct(m.gpu.util), 'ok', false, gpuTitle)) : compactCell('—', 'ok', true)
         }
         s += `<div class="c num e ${ag ? '' : 'dim'}" role="cell">${ag || '·'}</div>`
@@ -740,7 +755,7 @@ export function detailDynInner(h: HostView): string {
         parts.push(`<b class="num">${Math.round(g.freqMhz)} MHz</b>`)
       }
       cards.push(`<div class="dm-dcard" data-k="gpu">
-        <div class="dm-dcard-hd"><span class="dm-dcard-lb">${ic('gpu', 13)}GPU</span>${tempPill('gpu', gpuTemp(h))}</div>
+        <div class="dm-dcard-hd"><span class="dm-dcard-lb">${ic('gpu', 13)}GPU</span>${gpuTempPill(h)}</div>
         <div class="dm-dcard-val" data-spark-val="${esc(h.id)}:gpu">${sparkValInner(h, 'gpu', true)}</div>
         ${sparkWrap(h, 'gpu', true)}
         <div class="dm-dcard-sub">${parts.length ? parts.join(' · ') : esc(g.name)}</div>
@@ -916,6 +931,9 @@ export function diagInner(h: HostView): string {
         .join('')
       s += '</div>'
     } else s += `<div class="legend-row" style="margin-top:0">${L('暂无可读的温度传感器。', 'No readable temperature sensors.')}</div>`
+    if (v.gpu?.tempDormant && !sensors.some((t) => t.src === 'gpu')) {
+      s += `<div class="legend-row">${L('GPU 已断电休眠（空闲时硬件关闭温度传感器）', 'GPU power-gated while idle (hardware thermal sensor off)')}</div>`
+    }
     const nics = diag?.nics ?? (v.net ? [v.net] : [])
     s += `<div class="kv" style="margin-top:8px"><div class="h">${L('网卡', 'NIC')}</div><div class="h r">↓</div><div class="h r">↑</div>`
     s += nics.length ? nics.map((n) => `<div>${esc(n.iface)}</div><div class="r num">${netStr(n.rxBps)}</div><div class="r num">${netStr(n.txBps)}</div>`).join('') : `<div class="dim">—</div><div></div><div></div>`

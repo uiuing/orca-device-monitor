@@ -26,6 +26,7 @@ import {
 } from '../src/worker/collectors/remote-script.ts'
 import { LinuxLocal } from '../src/worker/collectors/local-linux.ts'
 import { readMacDisks } from '../src/worker/collectors/local-darwin.ts'
+import { parseMacHelperTemps } from '../src/worker/collectors/macos-helper.ts'
 import { parseWinFixedDrives, statfsWithTimeout } from '../src/worker/collectors/local-win32.ts'
 import { attachDiskTemps, cgroupCpuPct, hwmonTemps, parseHwmonLines, parseMounts, realMounts } from '../src/worker/parsers/linux.ts'
 import { macCpuDelta, parseMacCpuTicks, parseMacMemPressure, parsePmsetBatt } from '../src/worker/parsers/darwin.ts'
@@ -719,4 +720,99 @@ test('Engine: priority queue dequeues tracked/stage before online and offline re
 
   for (const fn of gates.values()) fn()
   await engine.stop()
+})
+
+test('GPU thermal dormancy: honest power-gated state without fake temps & remote hybrid pause preservation', () => {
+  // 1. MacThermalHelper payload: power-gated idle vs active GPU vs legacy array
+  const dormant = parseMacHelperTemps(JSON.stringify({ t: [['CPU SMC Tp04', 47.2]], gd: true }))
+  assert.equal(dormant.gpuTempDormant, true)
+  assert.equal(dormant.temps.some((t) => t.src === 'gpu'), false, 'never fakes a GPU temperature when power-gated')
+
+  const active = parseMacHelperTemps(JSON.stringify({ t: [['CPU SMC Tp04', 49.1], ['GPU SMC Tg05', 58.3]], gd: false }))
+  assert.equal(active.gpuTempDormant, false)
+  assert.equal(active.temps.find((t) => t.src === 'gpu')?.c, 58.3)
+
+  const legacy = parseMacHelperTemps(JSON.stringify([['CPU SMC Tp04', 45.0]]))
+  assert.equal(legacy.gpuTempDormant, false)
+
+  // 2. Remote Apple Silicon macOS: idle (IOHID/SMC CPU-only) -> tempDormant=true, active -> tempC, osx-cpu-temp -> not dormant
+  const mkDarwin = (probe: string) =>
+    parseSections(
+      [
+        '@@uname',
+        'Darwin arm64',
+        '@@sysctl',
+        'hw.ncpu: 16',
+        'hw.memsize: 51539607552',
+        'machdep.cpu.brand_string: Apple M3 Max',
+        'vm.loadavg: { 1.2 1.1 1.0 }',
+        '@@vmstat',
+        'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+        'Pages active: 100000.',
+        'Pages wired down: 50000.',
+        '@@gpu',
+        '"Device Utilization %"=0',
+        '@@probe',
+        probe,
+        '@@end'
+      ].join('\n')
+    )
+  const macIdle = metricsFromSections(mkDarwin('iohid|[["PMU tdie1", 43.5]]'), null, 1_000_000)!
+  assert.equal(macIdle.metrics.gpu?.tempC, undefined)
+  assert.equal(macIdle.metrics.gpu?.tempDormant, true)
+  assert.equal(macIdle.metrics.temps.some((t) => t.src === 'gpu'), false)
+
+  const macActive = metricsFromSections(mkDarwin('iohid|[["PMU tdie1", 46.0], ["GPU SMC Tg05", 54.2]]'), macIdle.counters, 1_005_000)!
+  assert.equal(macActive.metrics.gpu?.tempC, 54.2)
+  assert.equal(macActive.metrics.gpu?.tempDormant, undefined)
+
+  const macCpuOnlyTool = metricsFromSections(mkDarwin('osx-cpu-temp|48.0°C'), null, 1_000_000)!
+  assert.equal(macCpuOnlyTool.metrics.gpu?.tempDormant, undefined)
+
+  // 3. Remote Linux hybrid laptop: pausing nvidia-smi preserves paused GPU card instead of vanishing to null
+  const linuxHybrid1 = parseSections(
+    [
+      '@@uname',
+      'Linux x86_64',
+      '@@stat',
+      'cpu  100 0 50 1000 0 0 0 0',
+      '@@meminfo',
+      'MemTotal: 16777216 kB',
+      'MemAvailable: 8388608 kB',
+      '@@power',
+      'BAT0|type|Battery',
+      'BAT0|capacity|80',
+      'BAT0|status|Discharging',
+      '@@tools',
+      'nvidia-smi',
+      '@@nvidia',
+      'NVIDIA GeForce RTX 4070 Laptop GPU, 15, 512, 8192, 48, 22.5, 115.0',
+      '@@end'
+    ].join('\n')
+  )
+  const r1 = metricsFromSections(linuxHybrid1, null, 2_000_000)!
+  assert.equal(r1.metrics.gpu?.kind, 'nvidia')
+  assert.equal(r1.caps.hasHybridDgpu, true)
+  assert.equal(r1.metrics.gpu?.paused, undefined)
+
+  const linuxHybrid2 = parseSections(
+    [
+      '@@uname',
+      'Linux x86_64',
+      '@@stat',
+      'cpu  110 0 55 1100 0 0 0 0',
+      '@@meminfo',
+      'MemTotal: 16777216 kB',
+      'MemAvailable: 8388608 kB',
+      '@@power',
+      'BAT0|type|Battery',
+      'BAT0|capacity|79',
+      'BAT0|status|Discharging',
+      '@@end'
+    ].join('\n')
+  )
+  const r2 = metricsFromSections(linuxHybrid2, r1.counters, 2_015_000)!
+  assert.equal(r2.metrics.gpu?.kind, 'nvidia')
+  assert.equal(r2.metrics.gpu?.paused, true)
+  assert.equal(r2.metrics.gpu?.name, 'RTX 4070 Laptop GPU')
 })

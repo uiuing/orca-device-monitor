@@ -141,6 +141,7 @@ export const MAC_THERMAL_HELPER_PY = [
   '    val = decode_smc(dt, ds, bytes(o.bytes[:ds]))',
   '    if val is not None: out.append([lbl, val])',
   '  return out',
+  'has_gpu_smc = any(lbl.startswith("GPU ") for lbl, _, _, _ in smc_meta)',
   'def read_iohid():',
   '  out = []',
   '  kcb = ctypes.c_void_p.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")',
@@ -211,9 +212,12 @@ export const MAC_THERMAL_HELPER_PY = [
   '    if cmd == "smc":',
   '      res = read_smc()',
   '      if not any(lbl.startswith("CPU ") for lbl, _ in res): res = read_iohid() + res',
-  '      payload = json.dumps(res)',
+  '      gd = bool(has_gpu_smc and not any(lbl.startswith("GPU ") for lbl, _ in res))',
+  '      payload = json.dumps({"t": res, "gd": gd})',
   '    elif cmd == "full":',
-  '      payload = json.dumps(read_iohid() + read_smc())',
+  '      res = read_iohid() + read_smc()',
+  '      gd = bool(has_gpu_smc and not any(lbl.startswith("GPU ") for lbl, _ in res))',
+  '      payload = json.dumps({"t": res, "gd": gd})',
   '    elif cmd.startswith("purgeable:"):',
   '      payload = str(read_important_avail(cmd[10:]))',
   '    else:',
@@ -224,6 +228,26 @@ export const MAC_THERMAL_HELPER_PY = [
   '  if smc_opened and smc_conn.value: io.IOServiceClose(smc_conn.value)',
   '  if smc_service: io.IOObjectRelease(smc_service)'
 ].join('\n')
+
+export interface MacHelperTempResult {
+  temps: TempReading[]
+  /** True when AppleSMC GPU die sensors exist in hardware but currently return <=0 (power-gated idle). */
+  gpuTempDormant: boolean
+}
+
+export function parseMacHelperTemps(raw: string): MacHelperTempResult {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { t?: unknown; gd?: unknown }
+      const list = Array.isArray(parsed.t) ? parseMacIohid(JSON.stringify(parsed.t)) : []
+      return { temps: list, gpuTempDormant: parsed.gd === true && !list.some((x) => x.src === 'gpu') }
+    } catch {
+      return { temps: [], gpuTempDormant: false }
+    }
+  }
+  return { temps: parseMacIohid(trimmed), gpuTempDormant: false }
+}
 
 interface PendingReq {
   prefix: string
@@ -333,10 +357,10 @@ export class MacThermalHelper {
     })
   }
 
-  async readTemps(pythonPath: string, full = false): Promise<TempReading[] | null> {
+  async readTemps(pythonPath: string, full = false): Promise<MacHelperTempResult | null> {
     const raw = await this.send(pythonPath, full ? 'full' : 'smc', full ? 3500 : 2500)
     if (raw == null) return null
-    return parseMacIohid(raw)
+    return parseMacHelperTemps(raw)
   }
 
   /** Returns `kCFURLVolumeAvailableCapacityForImportantUsageKey` bytes, or null if unavailable. */
