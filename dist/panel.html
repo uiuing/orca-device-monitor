@@ -1125,6 +1125,7 @@ function patchOverview(forceFull = false)       {
 }
 
 function renderPanel()       {
+  clearActiveSpark()
   const root = $('#app')
   const sc = $('#dm-scroll')
   const dw = $('#dm-dwb')
@@ -1676,6 +1677,11 @@ document.addEventListener('change', (e) => {
   if (t.id === 'dm-import-file' && t instanceof HTMLInputElement) {
     const file = t.files?.[0]
     if (!file) return
+    if (file.size > 512 * 1024) {
+      S.ui.configMsg = { ok: false, t: L('配置文件过大（上限 512 KB）', 'Config file too large (max 512 KB)') }
+      setHTML('dm-cfg-msg', configMsgInner())
+      return
+    }
     void file
       .text()
       .then(async (raw) => {
@@ -1838,7 +1844,7 @@ async function boot()                {
     if (d.reset) return void hello()
     const prevFocus = S.focusId
     applyDelta(d)
-    if (d.prefs || d.removed.length) {
+    if (d.prefs || d.removed.length || Array.isArray(d.sshCandidates)) {
       pendingOverviewIds = null
     } else {
       const set = pendingOverviewIds ?? new Set        ()
@@ -2368,7 +2374,7 @@ function overviewCard(h          )         {
     if (S.prefs.metrics.disk && d) {
       const dp = diskPct(d)
       const dSev = sevOf(S.prefs, 'disk', effectiveDiskPct(d))
-      const dTempVal = d.tempC ?? (m.disks.length === 1 ? dt : null) ?? dt
+      const dTempVal = d.tempC ?? (m.disks.length === 1 ? dt : null)
       const dTempHtml =
         dTempVal != null
           ? ` · <span class="sev-${tempSevOf('disk', dTempVal, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(dTempVal)}`)}">${T(dTempVal)}</span>`
@@ -4122,11 +4128,14 @@ function validSshHost(s        )          {
   return true
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const isSafeId = (id        )          => id.length > 0 && id.length <= 200 && !FORBIDDEN_KEYS.has(id) && !/[\u0000-\u001f]/.test(id)
+
 function normalizeOverrides(raw         )                               {
   const out                               = {}
   if (!isObj(raw)) return out
   for (const [id, o] of Object.entries(raw).slice(0, 512)) {
-    if (!isObj(o) || !id) continue
+    if (!isObj(o) || !isSafeId(id)) continue
     const ov               = {}
     if (typeof o.alias === 'string' && o.alias.trim()) ov.alias = o.alias.trim().slice(0, 24)
     if (typeof o.sshHost === 'string' && validSshHost(o.sshHost.trim())) ov.sshHost = o.sshHost.trim()
@@ -4144,7 +4153,7 @@ function normalizeCustomSshHosts(raw         )                  {
     const alias = typeof c.alias === 'string' ? c.alias.trim().slice(0, 24) : ''
     const sshHost = typeof c.sshHost === 'string' ? c.sshHost.trim() : ''
     if (!alias || !validSshHost(sshHost)) continue
-    const id = typeof c.id === 'string' && c.id.startsWith('custom:') ? c.id : customHostId(alias)
+    const id = typeof c.id === 'string' && c.id.startsWith('custom:') && isSafeId(c.id) ? c.id : customHostId(alias)
     if (seen.has(id)) continue
     seen.add(id)
     out.push({ id, alias, sshHost })
@@ -4310,8 +4319,11 @@ const PREF_TOP_KEYS = ['power', 'alerts', 'view', 'metrics', 'statusBar', 'hosts
  * `pinnedIds`, `hiddenIds`, `statusBar.pinnedHostId`) using secondary hostname / SSH alias keys.
  */
 function importPrefsJson(rawJson        , currentHosts                             )                    {
-  if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > MAX_IMPORT_BYTES) {
-    return { ok: false, error: rawJson.length > MAX_IMPORT_BYTES ? 'too_large' : 'invalid_json' }
+  if (typeof rawJson !== 'string' || rawJson.length === 0) {
+    return { ok: false, error: 'invalid_json' }
+  }
+  if (rawJson.length > MAX_IMPORT_BYTES) {
+    return { ok: false, error: 'too_large' }
   }
   let parsed
   try {
@@ -4348,11 +4360,11 @@ function importPrefsJson(rawJson        , currentHosts                          
 
   const rebindMap = new Map                ()
   const resolveId = (oldId        )         => {
-    if (!oldId || oldId === 'local' || oldId.startsWith('custom:') || exactIds.has(oldId)) return oldId
+    if (!isSafeId(oldId) || oldId === 'local' || oldId.startsWith('custom:') || exactIds.has(oldId)) return oldId
     const cached = rebindMap.get(oldId)
     if (cached) return cached
-    const hint = isObj(rawHints[oldId]) ? (rawHints[oldId]                    ) : undefined
-    const ov = base.hosts.overrides[oldId]
+    const hint = Object.hasOwn(rawHints, oldId) && isObj(rawHints[oldId]) ? (rawHints[oldId]                    ) : undefined
+    const ov = Object.hasOwn(base.hosts.overrides, oldId) ? base.hosts.overrides[oldId] : undefined
     const sshCandidates = [ov?.sshHost, hint?.sshHost, oldId.startsWith('ssh:') ? oldId.slice(4) : undefined]
     for (const s of sshCandidates) {
       if (typeof s === 'string' && s.trim()) {
@@ -4379,10 +4391,11 @@ function importPrefsJson(rawJson        , currentHosts                          
 
   const nextOverrides                               = {}
   for (const [id, ov] of Object.entries(base.hosts.overrides)) {
+    if (!isSafeId(id)) continue
     const target = resolveId(id)
-    if (!nextOverrides[target]) nextOverrides[target] = { ...ov }
+    if (isSafeId(target) && !Object.hasOwn(nextOverrides, target)) nextOverrides[target] = { ...ov }
   }
-  const mapList = (list          ) => [...new Set(list.map(resolveId))]
+  const mapList = (list          ) => [...new Set(list.filter(isSafeId).map(resolveId).filter(isSafeId))]
   const rebound        = normalizePrefs({
     ...base,
     statusBar: {

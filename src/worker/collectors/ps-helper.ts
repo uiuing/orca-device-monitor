@@ -81,11 +81,25 @@ export class PowerShellHelper {
       this.buf = this.buf.slice(i + head.marker.length).replace(/^\r?\n/, '')
       this.queue.shift()
       clearTimeout(head.timer)
+      if (this.queue.length === 0) this.armIdle()
       head.resolve(out.trim())
     }
   }
 
+  private clearIdle(): void {
+    if (this.idle) clearTimeout(this.idle)
+    this.idle = null
+  }
+
+  private armIdle(): void {
+    this.clearIdle()
+    if (!this.child || this.queue.length > 0) return
+    this.idle = setTimeout(() => this.stop(), this.idleMs)
+    this.idle.unref?.()
+  }
+
   private reset(): void {
+    this.clearIdle()
     this.child = null
     this.buf = ''
     for (const p of this.queue.splice(0)) {
@@ -98,9 +112,7 @@ export class PowerShellHelper {
   query(command: string, timeoutMs = 5000): Promise<string | null> {
     const c = this.start()
     if (!c?.stdin) return Promise.resolve(null)
-    if (this.idle) clearTimeout(this.idle)
-    this.idle = setTimeout(() => this.stop(), this.idleMs)
-    this.idle.unref?.()
+    this.clearIdle()
     const marker = `@@devmon-${++this.seq}@@`
     return new Promise((resolve) => {
       const timer = setTimeout(() => {

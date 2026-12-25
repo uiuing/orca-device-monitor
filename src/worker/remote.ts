@@ -44,7 +44,8 @@ export interface RemoteSampleOptions {
 }
 
 const AUTH_RE = /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|no matching host key/i
-const WIN_SHELL_RE = /'sh' is not recognized|The term 'sh' is not recognized|sh.*is not recognized as an internal or external command|Program 'sh' failed to run/i
+const WIN_SHELL_RE =
+  /'sh' is not recognized|The term 'sh' is not recognized|sh.*is not recognized as an internal or external command|Program 'sh' failed to run|不是内部或外部命令|不是內部或外部命令|无法将.{0,12}sh.{0,12}识别为|無法辨識.{0,12}sh|CommandNotFoundException|ObjectNotFound|内部コマンドまたは外部コマンド/i
 
 /** True when stderr indicates a remote Windows OpenSSH target without POSIX `sh`. */
 export function isWindowsShellError(stderr: string): boolean {
@@ -179,6 +180,7 @@ export class SshTransport implements Transport {
   private readonly mux: boolean
   readonly controlPath: string
   private usePersistent: boolean
+  private persistentVerified = false
   private readonly pool: SshSessionPool | null
   private consecutiveTimeouts = 0
 
@@ -237,15 +239,23 @@ export class SshTransport implements Transport {
     if (this.usePersistent && this.pool) {
       const session = this.pool.get(this.dest)
       const r = await session.exec(script, timeoutMs)
-      if (r.code === 0 || r.missing || AUTH_RE.test(r.stderr) || isWindowsShellError(r.stderr)) {
+      if (r.code === 0) {
+        this.persistentVerified = true
         return r
       }
-      // If a brand-new persistent session fails before ever completing one clean frame (e.g. restricted shell),
-      // safely fall back to one-shot ControlMaster/direct SSH and retry once.
-      if (!session.succeededOnce && !r.timedOut) {
+      // Never downgrade on transport-level OpenSSH errors (code 255), timeouts, missing ssh, auth, or Windows shell errors.
+      if (r.missing || r.timedOut || r.code === 255 || AUTH_RE.test(r.stderr) || isWindowsShellError(r.stderr)) {
+        return r
+      }
+      // Only fall back to one-shot when persistent has NEVER succeeded on this transport, and only lock the
+      // downgrade if one-shot actually succeeds (so transient errors or non-English Windows shells never poison it).
+      if (!this.persistentVerified && !session.succeededOnce) {
         this.pool.close(this.dest)
-        this.usePersistent = false
-        return this.execOneShot(script, timeoutMs)
+        const fallback = await this.execOneShot(script, timeoutMs)
+        if (fallback.code === 0) {
+          this.usePersistent = false
+        }
+        return fallback
       }
       return r
     }
@@ -331,12 +341,14 @@ export class RemoteCollector {
       const cls = classifyFailure(r)
       return { ok: false, error: cls, message: cls === 'auth' ? shortError(r) : `Windows SSH unavailable (${shortError(r)})` }
     }
-    const result = metricsFromWinJson(r.stdout, this.counters, now)
+    const result = metricsFromWinJson(r.stdout, this.counters, now, { nvidiaPaused: !wantNvidia && this.hasHybridDgpu })
     if (!result) return { ok: false, error: 'offline', message: 'Windows SSH unreadable sample' }
     this.counters = result.counters
     this.os = 'win32'
-    this.nvidia = result.caps.gpuSource === 'nvidia'
-    this.hasHybridDgpu = !!result.caps.hasHybridDgpu
+    if (wantNvidia) {
+      this.nvidia = result.caps.gpuSource === 'nvidia'
+      this.hasHybridDgpu = !!result.caps.hasHybridDgpu
+    }
     return { ok: true, result, ms: r.ms }
   }
 
@@ -388,6 +400,21 @@ export class RemoteCollector {
     if (r.code !== 0 && isWindowsShellError(r.stderr)) {
       this.os = 'win32'
       return this.sampleWindows(now, wantDisk, wantNetwork, wantNvidia)
+    }
+    // Language-agnostic Windows OpenSSH detection: if initial `sh -s` failed with a non-network,
+    // non-auth, non-timeout shell error and emitted no `@@uname`, probe PowerShell once.
+    if (
+      this.os == null &&
+      r.code !== 0 &&
+      r.code !== 255 &&
+      !r.missing &&
+      !r.timedOut &&
+      !AUTH_RE.test(r.stderr) &&
+      !r.stdout.includes('@@uname') &&
+      this.transport.execPowerShell
+    ) {
+      const winAttempt = await this.sampleWindows(now, wantDisk, wantNetwork, wantNvidia)
+      if (winAttempt.ok) return winAttempt
     }
 
     const sec = parseSections(r.stdout)

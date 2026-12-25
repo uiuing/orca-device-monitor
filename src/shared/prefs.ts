@@ -137,11 +137,14 @@ export function validSshHost(s: string): boolean {
   return true
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const isSafeId = (id: string): boolean => id.length > 0 && id.length <= 200 && !FORBIDDEN_KEYS.has(id) && !/[\u0000-\u001f]/.test(id)
+
 function normalizeOverrides(raw: unknown): Record<string, HostOverride> {
   const out: Record<string, HostOverride> = {}
   if (!isObj(raw)) return out
   for (const [id, o] of Object.entries(raw).slice(0, 512)) {
-    if (!isObj(o) || !id) continue
+    if (!isObj(o) || !isSafeId(id)) continue
     const ov: HostOverride = {}
     if (typeof o.alias === 'string' && o.alias.trim()) ov.alias = o.alias.trim().slice(0, 24)
     if (typeof o.sshHost === 'string' && validSshHost(o.sshHost.trim())) ov.sshHost = o.sshHost.trim()
@@ -159,7 +162,7 @@ function normalizeCustomSshHosts(raw: unknown): CustomSshHost[] {
     const alias = typeof c.alias === 'string' ? c.alias.trim().slice(0, 24) : ''
     const sshHost = typeof c.sshHost === 'string' ? c.sshHost.trim() : ''
     if (!alias || !validSshHost(sshHost)) continue
-    const id = typeof c.id === 'string' && c.id.startsWith('custom:') ? c.id : customHostId(alias)
+    const id = typeof c.id === 'string' && c.id.startsWith('custom:') && isSafeId(c.id) ? c.id : customHostId(alias)
     if (seen.has(id)) continue
     seen.add(id)
     out.push({ id, alias, sshHost })
@@ -349,8 +352,11 @@ const PREF_TOP_KEYS = ['power', 'alerts', 'view', 'metrics', 'statusBar', 'hosts
  * `pinnedIds`, `hiddenIds`, `statusBar.pinnedHostId`) using secondary hostname / SSH alias keys.
  */
 export function importPrefsJson(rawJson: string, currentHosts: readonly HostIdentityLike[]): ImportPrefsResult {
-  if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > MAX_IMPORT_BYTES) {
-    return { ok: false, error: rawJson.length > MAX_IMPORT_BYTES ? 'too_large' : 'invalid_json' }
+  if (typeof rawJson !== 'string' || rawJson.length === 0) {
+    return { ok: false, error: 'invalid_json' }
+  }
+  if (rawJson.length > MAX_IMPORT_BYTES) {
+    return { ok: false, error: 'too_large' }
   }
   let parsed: unknown
   try {
@@ -387,11 +393,11 @@ export function importPrefsJson(rawJson: string, currentHosts: readonly HostIden
 
   const rebindMap = new Map<string, string>()
   const resolveId = (oldId: string): string => {
-    if (!oldId || oldId === 'local' || oldId.startsWith('custom:') || exactIds.has(oldId)) return oldId
+    if (!isSafeId(oldId) || oldId === 'local' || oldId.startsWith('custom:') || exactIds.has(oldId)) return oldId
     const cached = rebindMap.get(oldId)
     if (cached) return cached
-    const hint = isObj(rawHints[oldId]) ? (rawHints[oldId] as HostIdentityHint) : undefined
-    const ov = base.hosts.overrides[oldId]
+    const hint = Object.hasOwn(rawHints, oldId) && isObj(rawHints[oldId]) ? (rawHints[oldId] as HostIdentityHint) : undefined
+    const ov = Object.hasOwn(base.hosts.overrides, oldId) ? base.hosts.overrides[oldId] : undefined
     const sshCandidates = [ov?.sshHost, hint?.sshHost, oldId.startsWith('ssh:') ? oldId.slice(4) : undefined]
     for (const s of sshCandidates) {
       if (typeof s === 'string' && s.trim()) {
@@ -418,10 +424,11 @@ export function importPrefsJson(rawJson: string, currentHosts: readonly HostIden
 
   const nextOverrides: Record<string, HostOverride> = {}
   for (const [id, ov] of Object.entries(base.hosts.overrides)) {
+    if (!isSafeId(id)) continue
     const target = resolveId(id)
-    if (!nextOverrides[target]) nextOverrides[target] = { ...ov }
+    if (isSafeId(target) && !Object.hasOwn(nextOverrides, target)) nextOverrides[target] = { ...ov }
   }
-  const mapList = (list: string[]) => [...new Set(list.map(resolveId))]
+  const mapList = (list: string[]) => [...new Set(list.filter(isSafeId).map(resolveId).filter(isSafeId))]
   const rebound: Prefs = normalizePrefs({
     ...base,
     statusBar: {

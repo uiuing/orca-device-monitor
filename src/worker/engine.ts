@@ -233,6 +233,7 @@ export class Engine {
   private leaseTimer: unknown = null
   private discoverAt = 0
   private agentsTimer: unknown = null
+  private orcaRefreshPending = false
   private stopped = false
   private migratingSettings = false
   private workspaces: WorkspaceRow[] = []
@@ -594,6 +595,7 @@ export class Engine {
 
   /** Workspaces, agents and the focused workspace from Orca. */
   async refreshOrca(): Promise<void> {
+    this.orcaRefreshPending = false
     const ws = await this.deps.listWorkspaces().catch(() => null)
     if (ws) {
       this.workspaces = ws
@@ -644,9 +646,14 @@ export class Engine {
     this.afterChange()
   }
 
-  /** Debounced Orca refresh after workspace and agent events. */
+  /** Debounced Orca refresh after workspace and agent events. Deferred when UI is inactive. */
   scheduleOrcaRefresh(): void {
-    if (this.agentsTimer != null || this.stopped) return
+    if (this.stopped) return
+    if (!this.isUiActive()) {
+      this.orcaRefreshPending = true
+      return
+    }
+    if (this.agentsTimer != null) return
     this.agentsTimer = this.setTrackedTimer(() => {
       this.agentsTimer = null
       void this.refreshOrca().catch((e) => this.deps.log(`refresh failed: ${String(e)}`))
@@ -827,6 +834,10 @@ export class Engine {
       return
     }
 
+    if (this.orcaRefreshPending) {
+      this.orcaRefreshPending = false
+      void this.refreshOrca().catch((e) => this.deps.log(`refresh failed: ${String(e)}`))
+    }
     if (now - this.discoverAt > 5 * 60_000) {
       void this.discover()
         .then(() => {

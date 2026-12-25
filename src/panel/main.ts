@@ -288,6 +288,7 @@ function patchOverview(forceFull = false): void {
 }
 
 function renderPanel(): void {
+  clearActiveSpark()
   const root = $('#app')!
   const sc = $('#dm-scroll')
   const dw = $('#dm-dwb')
@@ -839,6 +840,11 @@ document.addEventListener('change', (e) => {
   if (t.id === 'dm-import-file' && t instanceof HTMLInputElement) {
     const file = t.files?.[0]
     if (!file) return
+    if (file.size > 512 * 1024) {
+      S.ui.configMsg = { ok: false, t: L('配置文件过大（上限 512 KB）', 'Config file too large (max 512 KB)') }
+      setHTML('dm-cfg-msg', configMsgInner())
+      return
+    }
     void file
       .text()
       .then(async (raw) => {
@@ -1001,7 +1007,7 @@ async function boot(): Promise<void> {
     if (d.reset) return void hello()
     const prevFocus = S.focusId
     applyDelta(d)
-    if (d.prefs || d.removed.length) {
+    if (d.prefs || d.removed.length || Array.isArray(d.sshCandidates)) {
       pendingOverviewIds = null
     } else {
       const set = pendingOverviewIds ?? new Set<string>()

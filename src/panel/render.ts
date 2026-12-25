@@ -522,7 +522,7 @@ export function overviewCard(h: HostView): string {
     if (S.prefs.metrics.disk && d) {
       const dp = diskPct(d)
       const dSev = sevOf(S.prefs, 'disk', effectiveDiskPct(d))
-      const dTempVal = d.tempC ?? (m.disks.length === 1 ? dt : null) ?? dt
+      const dTempVal = d.tempC ?? (m.disks.length === 1 ? dt : null)
       const dTempHtml =
         dTempVal != null
           ? ` · <span class="sev-${tempSevOf('disk', dTempVal, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(dTempVal)}`)}">${T(dTempVal)}</span>`

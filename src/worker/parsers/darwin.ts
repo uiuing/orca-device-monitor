@@ -335,7 +335,24 @@ export const MACOS_IOHID_PY = [
   '      opened = True',
   '    if opened and conn.value:',
   '      sz = ctypes.sizeof(SMCKeyData)',
-  '      for k in SMC_GPU_KEYS:',
+  '      gpu_keys = []',
+  '      try:',
+  '        ki_in = SMCKeyData(); ki_out = SMCKeyData(); ki_in.key = int.from_bytes(b"#KEY", "big"); ki_in.data8 = 9; ki_sz = ctypes.c_size_t(sz)',
+  '        if io.IOConnectCallStructMethod(conn.value, 2, ctypes.byref(ki_in), sz, ctypes.byref(ki_out), ctypes.byref(ki_sz)) == 0 and ki_out.result == 0 and ki_out.keyInfo.dataSize >= 4:',
+  '          kv_in = SMCKeyData(); kv_out = SMCKeyData(); kv_in.key = ki_in.key; kv_in.keyInfo.dataSize = ki_out.keyInfo.dataSize; kv_in.data8 = 5; kv_sz = ctypes.c_size_t(sz)',
+  '          if io.IOConnectCallStructMethod(conn.value, 2, ctypes.byref(kv_in), sz, ctypes.byref(kv_out), ctypes.byref(kv_sz)) == 0 and kv_out.result == 0:',
+  '            total_k = struct.unpack(">I", bytes(kv_out.bytes[:4]))[0]',
+  '            for idx in range(min(total_k, 8192)):',
+  '              en_in = SMCKeyData(); en_out = SMCKeyData(); en_in.data8 = 8; en_in.data32 = idx; en_sz = ctypes.c_size_t(sz)',
+  '              if io.IOConnectCallStructMethod(conn.value, 2, ctypes.byref(en_in), sz, ctypes.byref(en_out), ctypes.byref(en_sz)) != 0 or en_out.result != 0: continue',
+  '              ks = en_out.key.to_bytes(4, "big").decode("ascii", "ignore")',
+  '              if len(ks) == 4 and ks.startswith(("Tg", "TG")): gpu_keys.append(ks)',
+  '      except Exception:',
+  '        pass',
+  '      if len(gpu_keys) > 14:',
+  '        step = (len(gpu_keys) - 1) / 13.0',
+  '        gpu_keys = [gpu_keys[round(i * step)] for i in range(14)]',
+  '      for k in (gpu_keys or SMC_GPU_KEYS):',
   '        kid = int.from_bytes(k.encode("ascii"), "big")',
   '        inp = SMCKeyData(); outp = SMCKeyData()',
   '        inp.key = kid; inp.data8 = 9',
@@ -623,7 +640,7 @@ export function chipLabel(brand: string): string {
 
 /** APFS system, VM, preboot and snapshot volumes are not user disks. */
 export function isMacSystemVolume(mount: string): boolean {
-  return /^\/System\/Volumes\/(VM|Preboot|Update|xarts|iSCPreboot|Hardware|Recovery)|^\/private\/var\/vm|^\/Volumes\/com\.apple|^\/dev$|^\/\.timemachine|^\/Library\/Developer\/CoreSimulator/.test(mount)
+  return /^\/System\/Volumes\/(VM|Preboot|Update|xarts|iSCPreboot|Hardware|Recovery)|^\/private\/var\/vm|^\/Volumes\/com\.apple|^\/dev$|^\/(?:Volumes\/)?\.timemachine|^\/Library\/Developer\/CoreSimulator/.test(mount)
 }
 
 export interface MacMount {

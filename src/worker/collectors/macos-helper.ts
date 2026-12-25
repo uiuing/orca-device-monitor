@@ -314,11 +314,13 @@ export class MacThermalHelper {
       if (!line.startsWith(head.prefix)) continue
       this.queue.shift()
       clearTimeout(head.timer)
+      if (this.queue.length === 0) this.armIdle()
       head.resolve(line.slice(head.prefix.length))
     }
   }
 
   private reset(): void {
+    this.clearIdle()
     this.child = null
     this.buf = ''
     for (const p of this.queue.splice(0)) {
@@ -327,8 +329,14 @@ export class MacThermalHelper {
     }
   }
 
-  private armIdle(): void {
+  private clearIdle(): void {
     if (this.idle) clearTimeout(this.idle)
+    this.idle = null
+  }
+
+  private armIdle(): void {
+    this.clearIdle()
+    if (!this.child || this.queue.length > 0) return
     this.idle = setTimeout(() => this.stop(), this.idleMs)
     this.idle.unref?.()
   }
@@ -336,7 +344,7 @@ export class MacThermalHelper {
   private send(pythonPath: string, cmd: string, timeoutMs = 3000): Promise<string | null> {
     const c = this.ensureChild(pythonPath)
     if (!c?.stdin) return Promise.resolve(null)
-    this.armIdle()
+    this.clearIdle()
     const id = String(++this.seq)
     const prefix = `@@MH:${id}@@`
     return new Promise((resolve) => {

@@ -355,8 +355,15 @@ _dm_linux_tick() {
   _pf="stat /proc/stat meminfo /proc/meminfo diskstats /proc/diskstats"
   [ "$_net" = 1 ] && _pf="$_pf netdev /proc/net/dev"
   [ "$_disk" = 1 ] && _pf="$_pf mounts /proc/mounts"
+  _hwf=""; _hwd=""; _tzl=""
+  if [ "$_temps" = 1 ]; then
+    if [ "$_all" = 1 ]; then _hwf="$_dm_hw_all"; else _hwf="$_dm_hw_fast"; fi
+    [ "$_disk" = 1 ] && [ "$_all" = 0 ] && _hwd="$_dm_hw_disk"
+    _tzl="$_dm_tz"
+  fi
   if [ "$_dm_awk" = 1 ]; then
-    awk -v pf="$_pf" -v hwf="$(if [ "$_temps" = 1 ]; then [ "$_all" = 1 ] && printf '%s' "$_dm_hw_all" || printf '%s' "$_dm_hw_fast"; fi)" -v hwd="$(if [ "$_temps" = 1 ] && [ "$_disk" = 1 ] && [ "$_all" = 0 ]; then printf '%s' "$_dm_hw_disk"; fi)" -v tzl="$(if [ "$_temps" = 1 ]; then printf '%s' "$_dm_tz"; fi)" 'BEGIN{
+    _PF="$_pf" _HWF="$_hwf" _HWD="$_hwd" _TZL="$_tzl" awk 'BEGIN{
+      pf=ENVIRON["_PF"]; hwf=ENVIRON["_HWF"]; hwd=ENVIRON["_HWD"]; tzl=ENVIRON["_TZL"];
       n=split(pf,a," ");
       for(i=1;i<=n;i+=2){printf "\\n@@%s\\n",a[i]; while((getline l<a[i+1])>0) print l; close(a[i+1])}
       if(hwf!="" || hwd!=""){
@@ -375,6 +382,23 @@ _dm_linux_tick() {
     s diskstats; cat /proc/diskstats 2>/dev/null
     [ "$_net" = 1 ] && { s netdev; cat /proc/net/dev 2>/dev/null; }
     [ "$_disk" = 1 ] && { s mounts; cat /proc/mounts 2>/dev/null; }
+    if [ -n "$_hwf$_hwd" ]; then
+      s hwmon
+      for _hl in "$_hwf" "$_hwd"; do
+        [ -n "$_hl" ] || continue
+        printf '%s\\n' "$_hl" | while IFS='|' read -r _c _n _l _f _bd; do
+          [ -n "$_f" ] && rf "$_f" || continue
+          if [ -n "$_bd" ]; then printf '%s|%s|%s|%s|%s\\n' "$_c" "$_n" "$_l" "$_v" "$_bd"
+          else printf '%s|%s|%s|%s\\n' "$_c" "$_n" "$_l" "$_v"; fi
+        done
+      done
+    fi
+    if [ -n "$_tzl" ]; then
+      s thermal
+      printf '%s\\n' "$_tzl" | while IFS='|' read -r _t _f; do
+        [ -n "$_f" ] && rf "$_f" && printf '%s|%s\\n' "$_t" "$_v"
+      done
+    fi
   fi
   if [ -n "$_dm_rc6$_dm_freq" ]; then
     s intelgpu
@@ -507,7 +531,7 @@ export const MACOS_REMOTE_CPU_PY = [
   'first = len(sys.argv) > 1 and sys.argv[1] == "1"',
   'libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")',
   'libc.mach_host_self.restype = ctypes.c_uint32',
-  'libc.host_processor_info.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.POINTER(ctypes.c_int32)), ctypes.POINTER(ctypes.c_uint32)]',
+  'libc.host_processor_info.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.POINTER(ctypes.c_uint32)), ctypes.POINTER(ctypes.c_uint32)]',
   'libc.host_processor_info.restype = ctypes.c_int',
   'libc.vm_deallocate.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]',
   'libc.vm_deallocate.restype = ctypes.c_int',
@@ -516,7 +540,7 @@ export const MACOS_REMOTE_CPU_PY = [
   '  libc.task_self_trap.restype = ctypes.c_uint32',
   '  tp = libc.task_self_trap()',
   'def read_cpu():',
-  '  ncpu = ctypes.c_uint32(0); info = ctypes.POINTER(ctypes.c_int32)(); cnt = ctypes.c_uint32(0)',
+  '  ncpu = ctypes.c_uint32(0); info = ctypes.POINTER(ctypes.c_uint32)(); cnt = ctypes.c_uint32(0)',
   '  if libc.host_processor_info(libc.mach_host_self(), 2, ctypes.byref(ncpu), ctypes.byref(info), ctypes.byref(cnt)) != 0: return []',
   '  rows = [f"{info[i*4]} {info[i*4+1]} {info[i*4+2]} {info[i*4+3]}" for i in range(ncpu.value)]',
   '  libc.vm_deallocate(tp, ctypes.cast(info, ctypes.c_void_p), cnt.value * 4)',
@@ -553,41 +577,41 @@ s mounts; /sbin/mount 2>/dev/null
 s df; df -kP 2>/dev/null` : ''}
 s batt; pmset -g batt 2>/dev/null
 _dm_got_cpu=0
+_dm_got_temp=0
 s probe
-if [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v smctemp >/dev/null 2>&1; then echo "smctemp|$(smctemp -c 2>/dev/null)|$(smctemp -g 2>/dev/null)"
-elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v macmon >/dev/null 2>&1; then echo "macmon|$(macmon pipe -s 1 -i 200 2>/dev/null | head -n 1)"
-elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v osx-cpu-temp >/dev/null 2>&1; then echo "osx-cpu-temp|$(osx-cpu-temp 2>/dev/null)|"
-else
-  py=""
-  for p in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
-    [ -x "$p" ] && py="$p" && break
-  done
-  if [ -z "$py" ] && [ -x /usr/bin/python3 ]; then
-    if [ -x /Library/Developer/CommandLineTools/usr/bin/python3 ] || [ -x /Applications/Xcode.app/Contents/Developer/usr/bin/python3 ]; then
-      py=/usr/bin/python3
-    else
-      devdir=$(/usr/bin/xcode-select -p 2>/dev/null)
-      [ -n "$devdir" ] && [ -x "$devdir/usr/bin/python3" ] && py=/usr/bin/python3
-    fi
+if [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v smctemp >/dev/null 2>&1; then echo "smctemp|$(smctemp -c 2>/dev/null)|$(smctemp -g 2>/dev/null)"; _dm_got_temp=1
+elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v macmon >/dev/null 2>&1; then echo "macmon|$(macmon pipe -s 1 -i 200 2>/dev/null | head -n 1)"; _dm_got_temp=1
+elif [ "${wantTemps ? '1' : '0'}" = 1 ] && command -v osx-cpu-temp >/dev/null 2>&1; then echo "osx-cpu-temp|$(osx-cpu-temp 2>/dev/null)|"; _dm_got_temp=1
+fi
+py=""
+for p in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+  [ -x "$p" ] && py="$p" && break
+done
+if [ -z "$py" ] && [ -x /usr/bin/python3 ]; then
+  if [ -x /Library/Developer/CommandLineTools/usr/bin/python3 ] || [ -x /Applications/Xcode.app/Contents/Developer/usr/bin/python3 ]; then
+    py=/usr/bin/python3
+  else
+    devdir=$(/usr/bin/xcode-select -p 2>/dev/null)
+    [ -n "$devdir" ] && [ -x "$devdir/usr/bin/python3" ] && py=/usr/bin/python3
   fi
-  if [ -n "$py" ]; then
-    _dm_got_cpu=1
-    if [ "${wantTemps ? '1' : '0'}" = 1 ]; then
-      "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_IOHID__' 2>/dev/null
+fi
+if [ -n "$py" ]; then
+  _dm_got_cpu=1
+  if [ "${wantTemps ? '1' : '0'}" = 1 ] && [ "$_dm_got_temp" = 0 ]; then
+    "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_IOHID__' 2>/dev/null
 ${combinedPy}
 __DEVMON_IOHID__
-    else
-      "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_MACCPU__' 2>/dev/null
+  else
+    "$py" - ${o.first ? '1' : '0'} <<'__DEVMON_MACCPU__' 2>/dev/null
 ${MACOS_REMOTE_CPU_PY}
 __DEVMON_MACCPU__
-    fi
-  elif [ "${wantTemps ? '1' : '0'}" = 1 ] && [ -x /usr/bin/osascript ]; then
-    io_out=$(/usr/bin/osascript -l JavaScript <<'__DEVMON_IOHID_JXA__' 2>/dev/null
+  fi
+elif [ "${wantTemps ? '1' : '0'}" = 1 ] && [ "$_dm_got_temp" = 0 ] && [ -x /usr/bin/osascript ]; then
+  io_out=$(/usr/bin/osascript -l JavaScript <<'__DEVMON_IOHID_JXA__' 2>/dev/null
 ${MACOS_IOHID_JXA}
 __DEVMON_IOHID_JXA__
-    )
-    [ -n "$io_out" ] && [ "$io_out" != "[]" ] && echo "iohid|$io_out"
-  fi
+  )
+  [ -n "$io_out" ] && [ "$io_out" != "[]" ] && echo "iohid|$io_out"
 fi
 if [ "$_dm_got_cpu" = 0 ]; then
   s pscpu; ps -A -o %cpu= 2>/dev/null | awk '{s+=$1} END {print s+0}'
@@ -669,6 +693,9 @@ export function remoteWinSampleScript(o: { wantDisk?: boolean; wantNetwork?: boo
   const wantDisk = o.wantDisk !== false
   const wantNet = o.wantNetwork === true
   const wantNv = o.nvidia !== false
+  const psNvidiaArgs = NVIDIA_QUERY.split(' ')
+    .map((a) => `'${a}'`)
+    .join(' ')
   return `$ErrorActionPreference='SilentlyContinue'
 $sw=[System.Diagnostics.Stopwatch]::StartNew()
 $os=Get-CimInstance Win32_OperatingSystem
@@ -678,7 +705,7 @@ $cpuPct=if($perf -and $null -ne $perf.PercentProcessorTime){[double]$perf.Percen
 $disks=${wantDisk ? `@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object {$_.Size -gt 0} | ForEach-Object {@{m=$_.DeviceID;fs=$_.FileSystem;s=[double]$_.Size;f=[double]$_.FreeSpace}})` : '$null'}
 $batt=@(Get-CimInstance Win32_Battery | Select-Object EstimatedChargeRemaining,BatteryStatus,EstimatedRunTime)
 $nics=${wantNet ? `@(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Get-NetAdapterStatistics | ForEach-Object {@{i=$_.Name;r=[double]$_.ReceivedBytes;t=[double]$_.SentBytes}})` : '$null'}
-$nv=${wantNv ? `if(Get-Command nvidia-smi -ErrorAction SilentlyContinue){(& nvidia-smi ${NVIDIA_QUERY} 2>$null) -join "\`n"}else{$null}` : '$null'}
+$nv=${wantNv ? `if(Get-Command nvidia-smi -ErrorAction SilentlyContinue){(& nvidia-smi ${psNvidiaArgs} 2>$null) -join "\`n"}else{$null}` : '$null'}
 $up=if($os.LastBootUpTime){[math]::Max(0,[int]((Get-Date)-$os.LastBootUpTime).TotalSeconds)}else{$null}
 $sw.Stop()
 @{
@@ -1192,7 +1219,12 @@ function darwinFromSections(sec: Map<string, string>, prev: RemoteCounters | nul
 }
 
 /** Parses JSON emitted by `remoteWinSampleScript()` on a Windows OpenSSH target. */
-export function metricsFromWinJson(raw: string, prev: RemoteCounters | null, now: number): RemoteResult | null {
+export function metricsFromWinJson(
+  raw: string,
+  prev: RemoteCounters | null,
+  now: number,
+  opts: { nvidiaPaused?: boolean } = {}
+): RemoteResult | null {
   const trimmed = raw.trim()
   const jsonStart = trimmed.indexOf('{')
   if (jsonStart < 0) return null
@@ -1222,8 +1254,13 @@ export function metricsFromWinJson(raw: string, prev: RemoteCounters | null, now
   const free = Math.max(0, Math.min(total, Number(data.memFree ?? 0)))
   const cpuVal = data.cpu != null && Number.isFinite(Number(data.cpu)) ? Math.max(0, Math.min(100, Number(data.cpu))) : null
   const batt = parseWinBattery(JSON.stringify(data.batt ?? null))
-  const gpu = typeof data.nv === 'string' && data.nv.trim() ? parseNvidiaSmi(data.nv) : null
-  const temps: TempReading[] = gpu?.tempC != null ? [{ src: 'gpu', label: gpu.name, c: gpu.tempC }] : []
+  const parsedGpu = typeof data.nv === 'string' && data.nv.trim() ? parseNvidiaSmi(data.nv) : null
+  const gpu =
+    parsedGpu ??
+    (opts.nvidiaPaused
+      ? { kind: 'nvidia' as const, name: prev?.gpuName ?? 'NVIDIA GPU', util: null, paused: true, oneShotAt: null }
+      : null)
+  const temps: TempReading[] = parsedGpu?.tempC != null ? [{ src: 'gpu', label: parsedGpu.name, c: parsedGpu.tempC }] : []
   let disks: DiskInfo[]
   let nextCachedDisks = prev?.cachedDisks
   if (Array.isArray(data.disks)) {
@@ -1290,17 +1327,19 @@ export function metricsFromWinJson(raw: string, prev: RemoteCounters | null, now
       os: 'win32',
       arch,
       shellFlavor: 'win-native',
-      thermalSource: gpu?.tempC != null ? 'nvidia' : 'none',
+      thermalSource: parsedGpu?.tempC != null ? 'nvidia' : 'none',
       gpuSource: gpu ? 'nvidia' : 'none',
       hasBattery: !!batt.battery,
-      hasHybridDgpu: !!gpu && !!batt.battery
+      hasHybridDgpu: (!!gpu && !!batt.battery) || !!opts.nvidiaPaused
     },
     counters: {
       at: now,
       stat: null,
       net: nics,
       disk: [],
-      ...(nextCachedDisks ? { cachedDisks: nextCachedDisks } : {})
+      ...(nextCachedDisks ? { cachedDisks: nextCachedDisks } : {}),
+      ...(parsedGpu?.name || prev?.gpuName ? { gpuName: parsedGpu?.name ?? prev?.gpuName } : {}),
+      ...((!!gpu && !!batt.battery) || !!opts.nvidiaPaused ? { hasHybridDgpu: true } : {})
     },
     darwin: false,
     wsl: false,
