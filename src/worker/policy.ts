@@ -99,9 +99,13 @@ export function periodOf(c: Cadence, role: HostRole, ctx: FleetContext): number 
   return role.onRail ? c.others : Math.max(c.others * 2, 60)
 }
 
-/** Seconds to wait before the n-th retry of an offline host (10s → 30s → 60s). */
+/** Seconds to wait before the n-th retry of an offline host (10s → 30s → 60s → 180s → 300s). */
 export function backoffSec(failures: number): number {
-  return failures <= 3 ? 10 : failures === 4 ? 30 : 60
+  if (failures <= 3) return 10
+  if (failures === 4) return 30
+  if (failures === 5) return 60
+  if (failures === 6) return 180
+  return 300
 }
 
 /** A wall-clock gap this large between ticks means the machine slept. */

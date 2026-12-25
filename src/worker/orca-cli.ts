@@ -132,6 +132,7 @@ export interface OrcaEnvEntry {
   id: string
   name: string
   endpoint?: string
+  sshTargetId?: string
 }
 
 export interface ExcludedOrcaEnv {
@@ -217,7 +218,14 @@ export function parseOrcaEnvironments(stdout: string): OrcaEnvEntry[] {
       if (!id || !name) continue
       const endpoints = Array.isArray(o.endpoints) ? o.endpoints : []
       const firstEp = endpoints[0] && typeof endpoints[0] === 'object' ? (endpoints[0] as Record<string, unknown>).endpoint : undefined
-      out.push({ id, name, ...(typeof firstEp === 'string' && firstEp ? { endpoint: firstEp } : {}) })
+      const dep = o.orcadDeployment && typeof o.orcadDeployment === 'object' ? (o.orcadDeployment as Record<string, unknown>) : null
+      const sshTargetId = typeof dep?.sshTargetId === 'string' && dep.sshTargetId.trim() ? dep.sshTargetId.trim() : undefined
+      out.push({
+        id,
+        name,
+        ...(typeof firstEp === 'string' && firstEp ? { endpoint: firstEp } : {}),
+        ...(sshTargetId ? { sshTargetId } : {})
+      })
     }
     return out
   }
@@ -369,8 +377,8 @@ export async function discoverOrcaCli(cliPath = resolveOrcaCli()): Promise<OrcaC
   return mergeOrcaDiscovery(envs, hosts, excluded)
 }
 
-const GIT_HOST_ALIAS_RE = /^(?:(?:ssh|gist)\.)?github\.com$|^gitlab(?:[.-].*)?$|^bitbucket\.org$|^gitee\.com$|^codeberg\.org$|^vs-ssh\.visualstudio\.com$|^ssh\.dev\.azure\.com$/i
-const GIT_HOSTNAME_RE = /^(?:(?:ssh|gist)\.)?github\.com$|^(?:ssh\.)?gitlab\.com$|^bitbucket\.org$|^gitee\.com$|^codeberg\.org$|^vs-ssh\.visualstudio\.com$|^ssh\.dev\.azure\.com$/i
+const GIT_HOST_ALIAS_RE = /^(?:(?:ssh|gist)\.)?github\.com$|^gitlab(?:[.-].*)?$|^bitbucket\.org$|^gitee\.com$|^codeberg\.org$|^codeup\.aliyun\.com$|^(?:(?:e|git)\.)?coding\.net$|^gitcode\.(?:com|net)$|^git\.oschina\.net$|^atomgit\.com$|^cnb\.cool$|^(?:git\.)?sr\.ht$|^git\.code\.sf\.net$|^vs-ssh\.visualstudio\.com$|^ssh\.dev\.azure\.com$/i
+const GIT_HOSTNAME_RE = /^(?:(?:ssh|gist)\.)?github\.com$|^(?:ssh\.)?gitlab\.com$|^bitbucket\.org$|^gitee\.com$|^codeberg\.org$|^codeup\.aliyun\.com$|^(?:(?:e|git)\.)?coding\.net$|^gitcode\.(?:com|net)$|^git\.oschina\.net$|^atomgit\.com$|^cnb\.cool$|^(?:git\.)?sr\.ht$|^git\.code\.sf\.net$|^vs-ssh\.visualstudio\.com$|^ssh\.dev\.azure\.com$/i
 const MAX_INCLUDE_DEPTH = 8
 
 /** Returns true if an SSH alias or HostName represents a pure git-hosting service. */

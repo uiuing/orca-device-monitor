@@ -1,7 +1,7 @@
 // Parsers for Linux /proc and /sys text. The same functions read local files directly and
 // the sections a remote host returns, so GNU, BusyBox, ARM and container hosts share one path.
 
-import type { BatteryInfo, MemInfo, TempReading, TempSource } from '../../shared/types.ts'
+import type { BatteryInfo, DiskInfo, MemInfo, TempReading, TempSource } from '../../shared/types.ts'
 
 export interface CpuTimes {
   user: number
@@ -122,16 +122,23 @@ export interface CgroupLimits {
   memUsage: number | null
   memCache: number | null
   cpuLimit: number | null
+  /** Cumulative container CPU usage in microseconds (from cgroup v2 `cpu.stat usage_usec` or v1 `cpuacct.usage` / 1000). */
+  cpuUsageUsec: number | null
 }
 
 /** Reads `key=value` lines produced from cgroup files (see the remote script and local reader). */
 export function parseCgroup(kv: Record<string, string>): CgroupLimits {
-  const v2 = kv['memory.max'] != null || kv['cpu.max'] != null
-  const v1 = kv['memory.limit_in_bytes'] != null || kv['cpu.cfs_quota_us'] != null
+  const v2 = kv['memory.max'] != null || kv['cpu.max'] != null || kv['cpu.stat.usage_usec'] != null
+  const v1 = kv['memory.limit_in_bytes'] != null || kv['cpu.cfs_quota_us'] != null || kv['cpuacct.usage'] != null
   const lim = (s: string | undefined) => {
     if (s == null || s === 'max') return null
     const n = Number(s)
     return Number.isFinite(n) && n > 0 && n < CGROUP_UNLIMITED ? n : null
+  }
+  const usec = (s: string | undefined) => {
+    if (s == null || s === '') return null
+    const n = Number(s)
+    return Number.isFinite(n) && n >= 0 ? n : null
   }
   if (v2) {
     let cpuLimit: number | null = null
@@ -143,21 +150,43 @@ export function parseCgroup(kv: Record<string, string>): CgroupLimits {
       if (Number.isFinite(ratio) && ratio > 0) cpuLimit = ratio
     }
     const stat = kv['memory.stat.file']
-    return { version: 'v2', memLimit: lim(kv['memory.max']), memUsage: lim(kv['memory.current']), memCache: stat ? num(stat) : null, cpuLimit }
+    return {
+      version: 'v2',
+      memLimit: lim(kv['memory.max']),
+      memUsage: lim(kv['memory.current']),
+      memCache: stat ? num(stat) : null,
+      cpuLimit,
+      cpuUsageUsec: usec(kv['cpu.stat.usage_usec'])
+    }
   }
   if (v1) {
     const q = Number(kv['cpu.cfs_quota_us']), p = Number(kv['cpu.cfs_period_us'])
     const stat = kv['memory.stat.cache']
     const ratio = Number.isFinite(q) && Number.isFinite(p) && q > 0 && p > 0 ? q / p : null
+    const ns = usec(kv['cpuacct.usage'])
     return {
       version: 'v1',
       memLimit: lim(kv['memory.limit_in_bytes']),
       memUsage: lim(kv['memory.usage_in_bytes']),
       memCache: stat ? num(stat) : null,
-      cpuLimit: ratio != null && Number.isFinite(ratio) && ratio > 0 ? ratio : null
+      cpuLimit: ratio != null && Number.isFinite(ratio) && ratio > 0 ? ratio : null,
+      cpuUsageUsec: ns != null ? ns / 1000 : null
     }
   }
-  return { version: 'none', memLimit: null, memUsage: null, memCache: null, cpuLimit: null }
+  return { version: 'none', memLimit: null, memUsage: null, memCache: null, cpuLimit: null, cpuUsageUsec: null }
+}
+
+/**
+ * Container CPU utilization (0..100%) from two cumulative cgroup CPU usage readings (in µs)
+ * normalized by the container's CPU core quota (`cpuLimit`). Returns null on invalid or backward deltas.
+ */
+export function cgroupCpuPct(prevUsec: number | null | undefined, curUsec: number | null | undefined, dtSec: number, cpuLimit: number | null): number | null {
+  if (prevUsec == null || curUsec == null || cpuLimit == null || !Number.isFinite(dtSec) || dtSec <= 0 || !Number.isFinite(cpuLimit) || cpuLimit <= 0) {
+    return null
+  }
+  const dUsec = curUsec - prevUsec
+  if (!Number.isFinite(dUsec) || dUsec < 0) return null
+  return Math.max(0, Math.min(100, (dUsec / 1e6 / (dtSec * cpuLimit)) * 100))
 }
 
 /**
@@ -278,7 +307,8 @@ const VIRTUAL_FS = new Set([
   'tmpfs', 'devtmpfs', 'overlay', 'overlayfs', 'squashfs', 'efivarfs', 'proc', 'sysfs', 'cgroup', 'cgroup2',
   'devpts', 'mqueue', 'debugfs', 'tracefs', 'securityfs', 'pstore', 'bpf', 'autofs', 'fusectl', 'configfs',
   'hugetlbfs', 'binfmt_misc', 'nsfs', 'ramfs', 'rpc_pipefs', 'rootfs', 'selinuxfs', 'none', 'aufs', 'shm',
-  'devfs', 'nfsd', 'drvfs', '9p', 'virtiofs', 'tracefs', 'zram',
+  'devfs', 'nfs', 'nfs4', 'nfsd', 'cifs', 'smb3', 'sshfs', 'glusterfs', 'ceph', 'afpfs', 'davfs',
+  'drvfs', '9p', 'virtiofs', 'zram',
   'iso9660', 'udf', 'erofs', 'cramfs'
 ])
 
@@ -346,12 +376,14 @@ export function parseDfP(text: string): DfRow[] {
   return out
 }
 
-/** One hwmon temperature channel: `hwmonN|name|label|millidegrees`. */
+/** One hwmon temperature channel: `hwmonN|name|label|millidegrees[|dev]`. */
 export interface HwmonChannel {
   chip: string
   name: string
   label: string
   milli: number
+  /** Backing block device basename (e.g. `nvme0`, `sda`) for disk sensors when known. */
+  dev?: string
 }
 
 export function parseHwmonLines(text: string): HwmonChannel[] {
@@ -361,7 +393,8 @@ export function parseHwmonLines(text: string): HwmonChannel[] {
     if (f.length < 4) continue
     const milli = Number(f[3])
     if (!Number.isFinite(milli)) continue
-    out.push({ chip: f[0], name: f[1].trim(), label: f[2].trim(), milli })
+    const dev = f[4]?.trim() || undefined
+    out.push({ chip: f[0], name: f[1].trim(), label: f[2].trim(), milli, ...(dev ? { dev } : {}) })
   }
   return out
 }
@@ -395,9 +428,57 @@ export function hwmonTemps(chans: HwmonChannel[]): TempReading[] {
     const base = ch.label ? `${ch.name} ${ch.label}` : ch.name
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
-    out.push({ src: classifyChip(ch.name, ch.label), label: n > 1 ? `${base} #${n}` : base, c: Math.round(c * 10) / 10 })
+    out.push({
+      src: classifyChip(ch.name, ch.label),
+      label: n > 1 ? `${base} #${n}` : base,
+      c: Math.round(c * 10) / 10,
+      ...(ch.dev ? { dev: ch.dev } : {})
+    })
   }
   return out
+}
+
+/**
+ * Attributes disk temperature sensors (`src === 'disk'`) to matching physical partitions
+ * by backing device prefix (`nvme0` → `nvme0n1p7`, `sda` → `sda2`). Prefers NVMe `Composite`
+ * per device when multiple channels exist on the same controller.
+ */
+export function attachDiskTemps(disks: DiskInfo[], temps: TempReading[]): DiskInfo[] {
+  if (!disks.length || !temps.length) return disks
+  const diskSensors = temps.filter((t) => t.src === 'disk' && Number.isFinite(t.c))
+  if (!diskSensors.length) return disks
+  const byDev = new Map<string, TempReading[]>()
+  for (const s of diskSensors) {
+    const key = s.dev?.toLowerCase()
+    if (!key) continue
+    const list = byDev.get(key) ?? []
+    list.push(s)
+    byDev.set(key, list)
+  }
+  if (!byDev.size) return disks
+  const pickTemp = (list: TempReading[]): number => {
+    const comp = list.filter((t) => /\bcomposite\b/i.test(t.label))
+    return Math.max(...(comp.length ? comp : list).map((t) => t.c))
+  }
+  return disks.map((d) => {
+    const clean = d.dev.replace(/^\/dev\//, '').toLowerCase()
+    // Match exact device or controller prefix (`nvme0` matches `nvme0n1p7`, `sda` matches `sda2`, avoid `nvme1` matching `nvme10`).
+    let matched: TempReading[] | undefined
+    for (const [devKey, sensors] of byDev) {
+      if (clean === devKey) {
+        matched = sensors
+        break
+      }
+      if (clean.startsWith(devKey)) {
+        const next = clean[devKey.length]
+        if (next === 'n' || next === 'p' || (/^[a-z]+$/.test(devKey) && /^\d$/.test(next ?? ''))) {
+          matched = sensors
+          break
+        }
+      }
+    }
+    return matched ? { ...d, tempC: pickTemp(matched) } : d
+  })
 }
 
 /** `type|millidegrees` lines from /sys/class/thermal/thermal_zone*. */
@@ -486,7 +567,17 @@ export function batteryFromSupply(ps: Map<string, Record<string, string>>): { ba
       if (!Number.isFinite(pct)) continue
       const status = (v.status ?? '').toLowerCase()
       const state: BatteryInfo['state'] =
-        status === 'charging' ? 'charging' : status === 'discharging' ? 'discharging' : status === 'full' || status === 'not charging' ? 'full' : 'unknown'
+        status === 'charging'
+          ? 'charging'
+          : status === 'discharging'
+            ? 'discharging'
+            : status === 'full'
+              ? 'full'
+              : status === 'not charging'
+                ? pct >= 100
+                  ? 'full'
+                  : 'plugged'
+                : 'unknown'
       const uW = Number(v.power_now)
       const watts = Number.isFinite(uW) && uW > 0 ? uW / 1e6 : (() => {
         const uA = Number(v.current_now), uV = Number(v.voltage_now)

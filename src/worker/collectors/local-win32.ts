@@ -20,6 +20,50 @@ const BATTERY_CMD =
 const PROCS_CMD = 'Get-Process | Select-Object Id,ProcessName,CPU,WorkingSet64,Path | ConvertTo-Json -Compress'
 const NIC_CMD =
   "Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes | ConvertTo-Json -Compress"
+const FIXED_DRIVES_CMD =
+  "[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | Select-Object -ExpandProperty Name | ConvertTo-Json -Compress"
+const STATFS_DRIVE_TIMEOUT_MS = 1500
+const FIXED_DRIVES_CACHE_MS = 5 * 60_000
+
+export function parseWinFixedDrives(json: string): string[] {
+  try {
+    const v: unknown = JSON.parse(json || 'null')
+    const list = (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []) as unknown[]
+    return list
+      .filter((d): d is string => typeof d === 'string' && /^[A-Za-z]:\\?$/.test(d.trim()))
+      .map((d) => `${d.trim()[0].toUpperCase()}:\\`)
+  } catch {
+    return []
+  }
+}
+
+export interface WinStatFsLike {
+  blocks: number | bigint
+  bsize: number | bigint
+  bfree: number | bigint
+  bavail: number | bigint
+}
+
+export async function statfsWithTimeout(
+  drive: string,
+  statfsFn: (path: string) => Promise<WinStatFsLike> = statfs,
+  timeoutMs = STATFS_DRIVE_TIMEOUT_MS
+): Promise<WinStatFsLike | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      statfsFn(drive),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+        timer.unref?.()
+      })
+    ])
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 export function parseWinNics(json: string): NetCounter[] {
   try {
@@ -39,6 +83,7 @@ export class WindowsLocal implements LocalCollector {
   private info: HostInfo | null = null
   private power: { at: number; battery: BatteryInfo | null; ac: boolean } | null = null
   private disks: { at: number; list: DiskInfo[] } | null = null
+  private fixedDrives: { at: number; list: string[] } | null = null
   private prevNet: { at: number; list: NetCounter[] } | null = null
   private prevProcs: { at: number; list: WinProcSample[] } | null = null
   private hasNvidia: boolean | null = null
@@ -52,6 +97,7 @@ export class WindowsLocal implements LocalCollector {
   async rediscover(): Promise<void> {
     this.power = null
     this.disks = null
+    this.fixedDrives = null
   }
 
   private hostInfo(): HostInfo {
@@ -63,8 +109,9 @@ export class WindowsLocal implements LocalCollector {
   }
 
   private async readPower(now: number) {
-    // A desktop without a battery is re-checked rarely; a laptop every 30 s.
-    const maxAge = this.power && !this.power.battery ? 300_000 : 30_000
+    // Desktop without battery re-checks every 300s; laptops every 60s (> PowerShellHelper's 45s idle timeout
+    // so powershell.exe actually exits and releases 50–80 MB RAM when only battery checks are running).
+    const maxAge = this.power && !this.power.battery ? 300_000 : 60_000
     if (this.power && now - this.power.at < maxAge) return this.power
     const out = await this.ps.query(BATTERY_CMD)
     if (out != null) this.power = { at: now, ...parseWinBattery(out) }
@@ -78,20 +125,39 @@ export class WindowsLocal implements LocalCollector {
     return { source, pct: b?.pct ?? null }
   }
 
+  private async getFixedDrives(now: number): Promise<string[]> {
+    if (this.fixedDrives && now - this.fixedDrives.at < FIXED_DRIVES_CACHE_MS) return this.fixedDrives.list
+    const out = await this.ps.query(FIXED_DRIVES_CMD, 4000)
+    const parsed = out != null ? parseWinFixedDrives(out) : []
+    if (parsed.length) {
+      this.fixedDrives = { at: now, list: parsed }
+      return parsed
+    }
+    // Fallback when PowerShell is unavailable: probe DRIVE_LETTERS concurrently with per-drive timeout.
+    return DRIVE_LETTERS
+  }
+
   private async readDisks(now: number, maxAgeSec: number): Promise<DiskInfo[]> {
     if (this.disks && now - this.disks.at < maxAgeSec * 1000) return this.disks.list
-    const list: DiskInfo[] = []
-    for (const d of DRIVE_LETTERS) {
-      try {
-        const s = await statfs(d)
+    const letters = await this.getFixedDrives(now)
+    const results = await Promise.all(
+      letters.map(async (d): Promise<DiskInfo | null> => {
+        const s = await statfsWithTimeout(d)
+        if (!s) return null
         const size = Number(s.blocks) * Number(s.bsize)
-        if (!size) continue
+        if (!size) return null
         const avail = Number(s.bavail) * Number(s.bsize)
-        list.push({ mount: d.slice(0, 2), fs: 'ntfs', dev: d.slice(0, 2), sizeBytes: size, usedBytes: size - Number(s.bfree) * Number(s.bsize), availBytes: avail })
-      } catch {
-        // no such drive, or an empty card reader
-      }
-    }
+        return {
+          mount: d.slice(0, 2),
+          fs: 'ntfs',
+          dev: d.slice(0, 2),
+          sizeBytes: size,
+          usedBytes: size - Number(s.bfree) * Number(s.bsize),
+          availBytes: avail
+        }
+      })
+    )
+    const list = results.filter((x): x is DiskInfo => x != null)
     this.disks = { at: now, list }
     return list
   }

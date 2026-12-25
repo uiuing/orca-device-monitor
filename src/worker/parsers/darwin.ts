@@ -21,11 +21,25 @@ export function parseSwapUsage(text: string): { total: number; used: number } {
   return { total: t ? unit(t[1], t[2]) : 0, used: u ? unit(u[1], u[2]) : 0 }
 }
 
+/** `kern.memorystatus_vm_pressure_level` (1=normal, 2=warn, 4=critical) → MemInfo.pressure. */
+export function parseMacMemPressure(raw: string | undefined): MemInfo['pressure'] {
+  const n = Number(String(raw ?? '').trim())
+  if (n === 1) return 'normal'
+  if (n === 2) return 'warn'
+  if (n === 4) return 'critical'
+  return null
+}
+
 /**
  * Memory the way Activity Monitor counts it: app memory (anonymous − purgeable) + wired +
  * compressed; file-backed and purgeable pages are reclaimable cache.
  */
-export function memFromVmStat(vm: ReturnType<typeof parseVmStat>, totalBytes: number, swap: { total: number; used: number }): MemInfo {
+export function memFromVmStat(
+  vm: ReturnType<typeof parseVmStat>,
+  totalBytes: number,
+  swap: { total: number; used: number },
+  pressure: MemInfo['pressure'] = undefined
+): MemInfo {
   const p = vm.pageSize
   const g = (k: string) => vm[k] ?? 0
   const anon = vm['Anonymous pages']
@@ -39,7 +53,8 @@ export function memFromVmStat(vm: ReturnType<typeof parseVmStat>, totalBytes: nu
     cacheBytes: Math.max(0, Math.min(cache, totalBytes - usedB)),
     swapTotalBytes: swap.total,
     swapUsedBytes: swap.used,
-    quota: null
+    quota: null,
+    ...(pressure !== undefined ? { pressure } : {})
   }
 }
 
@@ -71,12 +86,23 @@ export function parsePmsetBatt(text: string, settings = ''): { battery: BatteryI
   const m = /InternalBattery[^\n]*?\s(\d+)%;\s*([^;]+);\s*([^\n]*)/.exec(text)
   const lowPower = /lowpowermode\s+1/.test(settings)
   if (!m) return { battery: null, ac: ac || !/Battery Power/.test(text) }
+  const pctVal = Number(m[1])
   const st = m[2].trim().toLowerCase()
   const state: BatteryInfo['state'] =
-    st === 'charging' || st === 'finishing charge' ? 'charging' : st === 'discharging' ? 'discharging' : st === 'charged' || st === 'ac attached' ? 'full' : 'unknown'
+    st === 'charging' || st === 'finishing charge'
+      ? 'charging'
+      : st === 'discharging'
+        ? 'discharging'
+        : st === 'charged'
+          ? 'full'
+          : st === 'ac attached' || st === 'not charging'
+            ? pctVal >= 100
+              ? 'full'
+              : 'plugged'
+            : 'unknown'
   const t = /(\d+):(\d{2}) remaining/.exec(m[3])
   return {
-    battery: { pct: Number(m[1]), state, minutesLeft: t ? Number(t[1]) * 60 + Number(t[2]) : null, watts: null, lowPower },
+    battery: { pct: pctVal, state, minutesLeft: t ? Number(t[1]) * 60 + Number(t[2]) : null, watts: null, lowPower },
     ac
   }
 }
@@ -480,11 +506,65 @@ export const MACOS_IOHID_JXA = [
 export function classifyMacSensor(name: string): TempSource | null {
   const s = name.trim()
   if (!s || /tcal/i.test(s)) return null
-  if (/^(?:PMU tdie|SOC MTR Temp|PMGR SOC Die|eACC|pACC|CPU)|pmgr\s+soc\s+die|cpu\s*die|cpu\s*temp/i.test(s)) return 'cpu'
+  if (/^(?:PMU tdie|SOC MTR Temp|PMGR SOC Die|eACC|pACC|CPU|T[ep][0-9A-Za-z]{2}\b|TC0[A-Za-z]\b)|pmgr\s+soc\s+die|cpu\s*die|cpu\s*temp/i.test(s)) return 'cpu'
   if (/^(?:GPU|PMU tgpu|T[gG][0-9A-Za-z]{2}\b)|gpu\s*temp/i.test(s)) return 'gpu'
-  if (/^(?:NAND|SSD)|nand\s|ssd\s/i.test(s)) return 'disk'
-  if (/gas gauge battery|^battery/i.test(s)) return 'battery'
+  if (/^(?:NAND|SSD|TH0[A-Za-z0-9]\b)|nand\s|ssd\s/i.test(s)) return 'disk'
+  if (/gas gauge battery|^battery|^TB[0-9]T\b/i.test(s)) return 'battery'
   return 'other'
+}
+
+export interface MacCoreTicks {
+  user: number
+  sys: number
+  idle: number
+  nice: number
+}
+
+/** Parses per-core `[user, sys, idle, nice]` tick lines from `host_processor_info` (`user sys idle nice` per line). */
+export function parseMacCpuTicks(text: string): MacCoreTicks[] | null {
+  const out: MacCoreTicks[] = []
+  for (const line of text.split('\n')) {
+    const f = line.trim().split(/\s+/).map(Number)
+    if (f.length < 4 || !f.slice(0, 4).every(Number.isFinite)) continue
+    out.push({ user: f[0], sys: f[1], idle: f[2], nice: f[3] })
+  }
+  return out.length ? out : null
+}
+
+/** Computes total CPU%, per-core CPU%, and user/sys breakdown from two `host_processor_info` snapshots. */
+export function macCpuDelta(
+  prev: MacCoreTicks[],
+  cur: MacCoreTicks[]
+): { pct: number; cores: number[]; user: number; sys: number } | null {
+  if (!prev.length || prev.length !== cur.length) return null
+  let all = 0
+  let idle = 0
+  let user = 0
+  let sys = 0
+  const cores: number[] = []
+  for (let i = 0; i < cur.length; i++) {
+    const du = cur[i].user - prev[i].user
+    const ds = cur[i].sys - prev[i].sys
+    const di = cur[i].idle - prev[i].idle
+    const dn = cur[i].nice - prev[i].nice
+    const a = du + ds + di + dn
+    if (a <= 0 || du < 0 || ds < 0 || di < 0 || dn < 0) {
+      cores.push(0)
+      continue
+    }
+    all += a
+    idle += di
+    user += du + dn
+    sys += ds
+    cores.push(Math.max(0, Math.min(100, (1 - di / a) * 100)))
+  }
+  if (all <= 0) return null
+  return {
+    pct: Math.max(0, Math.min(100, (1 - idle / all) * 100)),
+    cores,
+    user: (user / all) * 100,
+    sys: (sys / all) * 100
+  }
 }
 
 /**

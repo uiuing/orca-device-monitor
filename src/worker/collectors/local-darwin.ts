@@ -21,6 +21,7 @@ import {
   memFromVmStat,
   parseIoregGpu,
   parseMacIohid,
+  parseMacMemPressure,
   parseMacmon,
   parseMacMounts,
   parseNetstatIb,
@@ -32,6 +33,7 @@ import {
   parseVmStat,
   type ProbeTemps
 } from '../parsers/darwin.ts'
+import { MacThermalHelper } from './macos-helper.ts'
 import { OsCpu } from './os-cpu.ts'
 import type { BatteryInfo, DiskInfo, HostInfo, MemInfo, Metrics, PowerSource, TempReading } from '../../shared/types.ts'
 import { posixProcs, type LocalCollector, type LocalSample, type SampleOptions } from './local.ts'
@@ -83,7 +85,8 @@ export async function readMacDisks(
   statfsFn: (path: string) => Promise<StatFsLike> = statfs,
   readdirFn: (path: string) => Promise<string[]> = (p) => readdir(p),
   readlinkFn: (path: string) => Promise<string> = (p) => readlink(p),
-  mountTableFn: () => Promise<string> = readMacMountTable
+  mountTableFn: () => Promise<string> = readMacMountTable,
+  importantAvailFn?: (path: string) => Promise<number | null>
 ): Promise<{ list: DiskInfo[]; filtered: number }> {
   const list: DiskInfo[] = []
   let filtered = 0
@@ -91,11 +94,18 @@ export async function readMacDisks(
 
   const probePrimary = async (path: string): Promise<boolean> => {
     try {
-      const s = await statfsFn(path)
+      const [s, importantAvail] = await Promise.all([
+        statfsFn(path),
+        importantAvailFn ? importantAvailFn(path).catch(() => null) : Promise.resolve(null)
+      ])
       const size = Number(s.blocks) * Number(s.bsize)
       const avail = Number(s.bavail) * Number(s.bsize)
       if (!Number.isFinite(size) || size <= 0 || !Number.isFinite(avail) || avail < 0) return false
       const clampedAvail = Math.min(size, avail)
+      const purgeable =
+        importantAvail != null && Number.isFinite(importantAvail) && importantAvail > clampedAvail
+          ? Math.min(size - clampedAvail, importantAvail - clampedAvail)
+          : null
       seen.add(`${size}:${clampedAvail}`)
       list.push({
         mount: '/',
@@ -103,7 +113,8 @@ export async function readMacDisks(
         dev: 'Macintosh HD',
         sizeBytes: size,
         usedBytes: Math.max(0, size - clampedAvail),
-        availBytes: clampedAvail
+        availBytes: clampedAvail,
+        ...(purgeable != null && purgeable > 0 ? { purgeableBytes: purgeable } : {})
       })
       return true
     } catch {
@@ -281,10 +292,14 @@ export class DarwinLocal implements LocalCollector {
   private probe: Probe | undefined
   private mem = new Cached<MemInfo>()
   private power = new Cached<{ battery: BatteryInfo | null; ac: boolean }>()
+  private lastHasBattery: boolean | null = null
   private temps = new Cached<MacTempRead>()
+  private lastTempsFull = false
   private gpu = new Cached<number>()
   private disks = new Cached<{ list: DiskInfo[]; filtered: number }>()
   private iohid = new IohidCollector()
+  private helper = new MacThermalHelper()
+  private pythonPath: string | null | undefined
   private prevNet: { at: number; list: { iface: string; rx: number; tx: number }[] } | null = null
 
   resetDeltas(): void {
@@ -297,11 +312,20 @@ export class DarwinLocal implements LocalCollector {
     this.disks.clear()
   }
 
+  private async getPython(): Promise<string | null> {
+    if (this.pythonPath === undefined) {
+      this.pythonPath = await resolveMacPython()
+    }
+    return this.pythonPath
+  }
+
   private async hostInfo(): Promise<HostInfo> {
     if (this.info) return this.info
-    const r = await run('sysctl', ['machdep.cpu.brand_string', 'hw.ncpu', 'hw.perflevel0.logicalcpu', 'hw.perflevel1.logicalcpu'], { timeoutMs: 2000 })
+    const [r, sw] = await Promise.all([
+      run('sysctl', ['machdep.cpu.brand_string', 'hw.ncpu', 'hw.perflevel0.logicalcpu', 'hw.perflevel1.logicalcpu'], { timeoutMs: 2000 }),
+      run('sw_vers', ['-productVersion'], { timeoutMs: 2000 })
+    ])
     const sc = parseSysctl(r.stdout)
-    const sw = await run('sw_vers', ['-productVersion'], { timeoutMs: 2000 })
     const brand = sc['machdep.cpu.brand_string'] ?? ''
     const p = Number(sc['hw.perflevel0.logicalcpu']), e = Number(sc['hw.perflevel1.logicalcpu'])
     this.info = {
@@ -330,63 +354,108 @@ export class DarwinLocal implements LocalCollector {
     return parseOsxCpuTemp((await run('osx-cpu-temp', [], { timeoutMs: 2000 })).stdout)
   }
 
-  private readIohid(now: number): Promise<TempReading[]> {
-    return this.iohid.read(now)
-  }
-
-  private async readTemps(now: number): Promise<MacTempRead> {
+  private async readTemps(now: number, wantAllSensors: boolean): Promise<MacTempRead> {
     const probe = await this.findProbe()
-    if (probe) {
+    if (probe && !wantAllSensors) {
       const pt = await this.readCliProbe(probe)
       const list: TempReading[] = []
       if (pt?.cpu != null) list.push({ src: 'cpu', label: `CPU · ${probe}`, c: pt.cpu })
       if (pt?.gpu != null) list.push({ src: 'gpu', label: `GPU · ${probe}`, c: pt.gpu })
       if (list.length) return { source: 'macos-probe', temps: list }
     }
-    const iohid = await this.readIohid(now)
+    // Prefer persistent lightweight AppleSMC/IOKit Python helper (~3–5 ms steady-state, 0 subprocess spawns).
+    const py = await this.getPython()
+    if (py) {
+      const list = await this.helper.readTemps(py, wantAllSensors)
+      if (list && list.length) return { source: 'macos-iohid', temps: list }
+    }
+    const iohid = await this.iohid.read(now)
     if (iohid.length) return { source: 'macos-iohid', temps: iohid }
     return { source: 'none', temps: [] }
   }
 
-  private readDisks(): Promise<{ list: DiskInfo[]; filtered: number }> {
-    return readMacDisks()
+  private async readPower(now: number): Promise<{ battery: BatteryInfo | null; ac: boolean }> {
+    // Desktop Macs without a battery re-check every 300 s; laptops every 30 s.
+    const maxAgeSec = this.lastHasBattery === false ? 300 : 30
+    const res = await this.power.get(now, maxAgeSec, async () => {
+      // Direct `pmset` without `sh -c`; parallelize both calls when laptop battery is known present.
+      if (this.lastHasBattery === true) {
+        const [battRes, allRes] = await Promise.all([
+          run('pmset', ['-g', 'batt'], { timeoutMs: 3000 }),
+          run('pmset', ['-g'], { timeoutMs: 2000 })
+        ])
+        const parsed = parsePmsetBatt(battRes.stdout, allRes.stdout)
+        this.lastHasBattery = !!parsed.battery
+        return parsed
+      }
+      const battRes = await run('pmset', ['-g', 'batt'], { timeoutMs: 3000 })
+      const hasBatt = /InternalBattery/.test(battRes.stdout)
+      const allOut = hasBatt ? (await run('pmset', ['-g'], { timeoutMs: 2000 })).stdout : ''
+      const parsed = parsePmsetBatt(battRes.stdout, allOut)
+      this.lastHasBattery = !!parsed.battery
+      return parsed
+    })
+    return res ?? { battery: null, ac: true }
+  }
+
+  private async readDisks(allowHelper: boolean): Promise<{ list: DiskInfo[]; filtered: number }> {
+    const py = allowHelper || this.helper.running ? await this.getPython() : null
+    const importantAvailFn = py ? (p: string) => this.helper.importantAvailableBytes(py, p) : undefined
+    return readMacDisks(statfs, (p) => readdir(p), (p) => readlink(p), readMacMountTable, importantAvailFn)
   }
 
   async readPowerOnly(now = Date.now()): Promise<{ source: PowerSource; pct: number | null }> {
-    const pw = await this.power.get(now, 30, async () => {
-      const r = await run('sh', ['-c', 'pmset -g batt; echo @@; pmset -g'], { timeoutMs: 3000 })
-      const [batt = '', all = ''] = r.stdout.split('@@')
-      return parsePmsetBatt(batt, all)
-    })
-    const battery = pw?.battery ?? null
-    const source: PowerSource = !battery || pw?.ac ? 'ac' : battery.lowPower || battery.pct <= 20 ? 'low' : 'battery'
+    const pw = await this.readPower(now)
+    const battery = pw.battery
+    const source: PowerSource = !battery || pw.ac ? 'ac' : battery.lowPower || battery.pct <= 20 ? 'low' : 'battery'
     return { source, pct: battery?.pct ?? null }
   }
 
   async sample(o: SampleOptions): Promise<LocalSample> {
     const now = o.now ?? Date.now()
     const info = await this.hostInfo()
-    const c = await this.cpu.sampleWithFastFirst(250)
-    const mem = await this.mem.get(now, o.panelOpen ? 5 : 15, async () => {
-      const [vm, sw] = await Promise.all([run('vm_stat', [], { timeoutMs: 2000 }), run('sysctl', ['vm.swapusage'], { timeoutMs: 2000 })])
-      return vm.code === 0 ? memFromVmStat(parseVmStat(vm.stdout), totalmem(), parseSwapUsage(sw.stdout)) : null
-    })
-    const pw = await this.power.get(now, 30, async () => {
-      const r = await run('sh', ['-c', 'pmset -g batt; echo @@; pmset -g'], { timeoutMs: 3000 })
-      const [batt = '', all = ''] = r.stdout.split('@@')
-      return parsePmsetBatt(batt, all)
-    })
-    const tr = (await this.temps.get(now, 15, () => this.readTemps(now))) ?? { source: 'none' as const, temps: [] }
-    const temps = tr.temps
     const apple = /Apple/.test(info.cpuModel)
-    const gpuUtil = apple && o.panelOpen ? await this.gpu.get(now, 10, async () => parseIoregGpu((await run('ioreg', ['-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], { timeoutMs: 3000 })).stdout)) : null
+    const wantTemps = o.wantTemps !== false
+    const wantAllSensors = o.wantAllSensors === true
+    if (wantAllSensors && !this.lastTempsFull) this.temps.clear()
+
+    const [c, mem, pw, tr, gpuUtil, disks, netRes] = await Promise.all([
+      this.cpu.sampleWithFastFirst(250),
+      this.mem.get(now, o.panelOpen ? 5 : 15, async () => {
+        const [vm, sc] = await Promise.all([
+          run('vm_stat', [], { timeoutMs: 2000 }),
+          run('sysctl', ['vm.swapusage', 'kern.memorystatus_vm_pressure_level'], { timeoutMs: 2000 })
+        ])
+        if (vm.code !== 0) return null
+        const scMap = parseSysctl(sc.stdout)
+        return memFromVmStat(
+          parseVmStat(vm.stdout),
+          totalmem(),
+          parseSwapUsage(sc.stdout),
+          parseMacMemPressure(scMap['kern.memorystatus_vm_pressure_level'])
+        )
+      }),
+      this.readPower(now),
+      wantTemps
+        ? this.temps.get(now, 15, async () => {
+            this.lastTempsFull = wantAllSensors
+            return this.readTemps(now, wantAllSensors)
+          })
+        : Promise.resolve<MacTempRead | null>(null),
+      apple && o.panelOpen
+        ? this.gpu.get(now, 10, async () => parseIoregGpu((await run('ioreg', ['-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], { timeoutMs: 3000 })).stdout))
+        : Promise.resolve<number | null>(null),
+      this.disks.get(now, o.diskMaxAgeSec, () => this.readDisks(wantTemps)),
+      o.panelOpen && o.wantNetwork ? run('netstat', ['-ibn'], { timeoutMs: 2500 }) : Promise.resolve(null)
+    ])
+
+    const tempRead: MacTempRead = tr ?? { source: 'none', temps: [] }
+    const temps = tempRead.temps
     const gpuTempC = selectComponentTemp(temps, 'gpu')
-    const disks = await this.disks.get(now, o.diskMaxAgeSec, () => this.readDisks())
     let net: Metrics['net'] = null
     let nics: LocalSample['nics'] = []
-    if (o.panelOpen && o.wantNetwork) {
-      const r = await run('netstat', ['-ibn'], { timeoutMs: 2500 })
-      const list = parseNetstatIb(r.stdout).filter((n) => isPhysicalMacNic(n.iface))
+    if (netRes) {
+      const list = parseNetstatIb(netRes.stdout).filter((n) => isPhysicalMacNic(n.iface))
       if (this.prevNet) nics = netRates(this.prevNet.list, list, (now - this.prevNet.at) / 1000)
       this.prevNet = { at: now, list }
       if (nics[0]) net = { rxBps: nics[0].rxBps, txBps: nics[0].txBps, iface: nics[0].iface }
@@ -402,14 +471,14 @@ export class DarwinLocal implements LocalCollector {
       disks: disks?.list ?? [],
       virtualFiltered: disks?.filtered ?? 0,
       gpu: apple ? { kind: 'apple', name: `${info.chipLabel} GPU`, util: gpuUtil, ...(gpuTempC != null ? { tempC: gpuTempC } : {}) } : null,
-      battery: pw?.battery ?? null,
+      battery: pw.battery,
       net,
       io: null,
       rttMs: null,
       uptimeSec: uptime()
     }
-    const battery = pw?.battery ?? null
-    const source: PowerSource = !battery || pw?.ac ? 'ac' : battery.lowPower || battery.pct <= 20 ? 'low' : 'battery'
+    const battery = pw.battery
+    const source: PowerSource = !battery || pw.ac ? 'ac' : battery.lowPower || battery.pct <= 20 ? 'low' : 'battery'
     return {
       metrics,
       info,
@@ -418,7 +487,7 @@ export class DarwinLocal implements LocalCollector {
         os: 'darwin',
         arch: nodeArch(process.arch),
         shellFlavor: 'darwin-bsd',
-        thermalSource: tr.source,
+        thermalSource: tempRead.source,
         gpuSource: apple ? 'apple-silicon' : 'none',
         hasBattery: !!battery
       },
@@ -431,5 +500,7 @@ export class DarwinLocal implements LocalCollector {
     return posixProcs()
   }
 
-  async close(): Promise<void> {}
+  async close(): Promise<void> {
+    await this.helper.stopAndWait()
+  }
 }

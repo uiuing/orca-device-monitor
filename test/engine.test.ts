@@ -808,7 +808,7 @@ test('history ring: six hours (21600s) and 1500-point fixed cap', () => {
   assert.equal(HISTORY_MS, 21_600_000)
   assert.equal(RING_CAP, 1500)
   const r = new Ring()
-  for (let i = 0; i < 2000; i++) r.push({ t: i * 15_000, cpu: 1, mem: 1, gpu: null, temp: null, rtt: null, net: null })
+  for (let i = 0; i < 2000; i++) r.push({ t: i * 15_000, cpu: 1, mem: 1, gpu: null, net: null })
   assert.ok(r.size <= RING_CAP)
   const all = r.all()
   assert.ok(all[all.length - 1].t - all[0].t <= HISTORY_MS)
@@ -925,7 +925,7 @@ test('clean timer teardown on stop clears stagger, lease and delta timers', asyn
   assert.equal([...w.transports.values()].reduce((n, t) => n + t.execs, 0), execsAtStop)
 })
 
-test('first-frame battery protection skips nvidia-smi, desktop Eco pauses GPU, failed one-shot keeps old timestamp', async () => {
+test('first-frame battery protection skips nvidia-smi, desktop Eco keeps GPU active, hybrid Eco pauses GPU, failed one-shot keeps old timestamp', async () => {
   const root = mkdtempSync(join(tmpdir(), 'devmon-bat-'))
   try {
     mkdirSync(join(root, 'proc/sys/kernel'), { recursive: true })
@@ -971,18 +971,26 @@ test('first-frame battery protection skips nvidia-smi, desktop Eco pauses GPU, f
     if (failNext) return { code: 1, stdout: '', stderr: 'failed', timedOut: false, ms: 5, missing: false }
     return { code: 0, stdout: 'NVIDIA GeForce RTX 4090, 50, 4000, 24564, 62, 120, 450\n', stderr: '', timedOut: false, ms: 5, missing: false }
   })
-  const acRes = await gate2.read(1000, false, true, false)
-  assert.equal(acRes?.util, 50)
+  // Desktop (hybrid=false): never paused even when policy says allowed=false (Eco mode).
+  const desktopAc = await gate2.read(1000, false, true, false)
+  assert.equal(desktopAc?.util, 50)
+  assert.equal(desktopAc?.paused, false)
   assert.equal(calls, 1)
-  const ecoRes = await gate2.read(2000, false, false, false)
-  assert.equal(calls, 1)
-  assert.equal(ecoRes?.paused, true)
-  failNext = true
-  const failedShot = await gate2.read(3000, false, false, true)
+  const desktopEco = await gate2.read(2000, false, false, false)
   assert.equal(calls, 2)
+  assert.equal(desktopEco?.paused, false)
+  assert.equal(desktopEco?.util, 50)
+
+  // Hybrid laptop (hybrid=true): paused when allowed=false; failed one-shot keeps null timestamp.
+  const hybridEco = await gate2.read(2500, true, false, false)
+  assert.equal(calls, 2)
+  assert.equal(hybridEco?.paused, true)
+  failNext = true
+  const failedShot = await gate2.read(3000, true, false, true)
+  assert.equal(calls, 3)
   assert.equal(failedShot?.oneShotAt, null)
   failNext = false
-  const okShot = await gate2.read(4000, false, false, true)
+  const okShot = await gate2.read(4000, true, false, true)
   assert.equal(okShot?.oneShotAt, 4000)
 })
 
@@ -1084,9 +1092,7 @@ test('IPC budget: 32-host full 6h (1500-point) columnar snapshot stays < 5000 ob
         cpu: 20 + (i % 60),
         mem: 40 + (i % 25),
         gpu: i % 2 === 0 ? 35 : null,
-        temp: 48 + (i % 20),
-        net: 1024 * (10 + (i % 50)),
-        rtt: 4 + (i % 10)
+        net: 1024 * (10 + (i % 50))
       })
     }
     assert.equal(h.ring.size, RING_CAP)
@@ -1120,7 +1126,7 @@ test('IPC budget: 32-host full 6h (1500-point) columnar snapshot stays < 5000 ob
   const small = await world({ workspaces: fleetWorkspaces(3) })
   const lh = small.engine.hosts.get('local')!
   for (let i = 0; i < RING_CAP; i++) {
-    lh.ring.push({ t: baseT + i * 14_400, cpu: 30, mem: 50, gpu: null, temp: 50, net: null, rtt: null })
+    lh.ring.push({ t: baseT + i * 14_400, cpu: 30, mem: 50, gpu: null, net: null })
   }
   const smallSnap = small.engine.snapshot()
   assert.equal(smallSnap.history.local.t.length, 300)

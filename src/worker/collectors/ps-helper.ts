@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { track } from '../exec.ts'
 
-const IDLE_MS = 60_000
+export const PS_IDLE_MS = 45_000
 export const MAX_PS_BUFFER_BYTES = 4 * 1024 * 1024
 
 interface Pending {
@@ -24,10 +24,16 @@ export class PowerShellHelper {
 
   private readonly exe: string
   private readonly spawnArgs: string[]
+  private readonly idleMs: number
 
-  constructor(exe = 'powershell.exe', spawnArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-']) {
+  constructor(
+    exe = 'powershell.exe',
+    spawnArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
+    idleMs = PS_IDLE_MS
+  ) {
     this.exe = exe
     this.spawnArgs = spawnArgs
+    this.idleMs = idleMs
   }
 
   private start(): ChildProcess | null {
@@ -93,7 +99,7 @@ export class PowerShellHelper {
     const c = this.start()
     if (!c?.stdin) return Promise.resolve(null)
     if (this.idle) clearTimeout(this.idle)
-    this.idle = setTimeout(() => this.stop(), IDLE_MS)
+    this.idle = setTimeout(() => this.stop(), this.idleMs)
     this.idle.unref?.()
     const marker = `@@devmon-${++this.seq}@@`
     return new Promise((resolve) => {

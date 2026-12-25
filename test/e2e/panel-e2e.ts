@@ -12,7 +12,7 @@
 //   KEEP_SHOTS=1 node test/e2e/panel-e2e.ts   keep them (the path is printed) for inspection
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -86,7 +86,7 @@ function mockScript(cfg: Cfg): string {
         if (name === 'devmon.prefs.set' || name === 'devmon.prefs.replace') return Promise.resolve(null);
         if (name === 'devmon.hostHistory') {
           const hid = input && typeof input.hostId === 'string' ? input.hostId : '';
-          const cols = fullHistory[hid] || snap.history[hid] || { t: [], cpu: [], mem: [], gpu: [], temp: [], net: [], rtt: [] };
+          const cols = fullHistory[hid] || snap.history[hid] || { t: [], cpu: [], mem: [], gpu: [], net: [] };
           return Promise.resolve({ hostId: hid, history: JSON.parse(JSON.stringify(cols)) });
         }
         if (name === 'devmon.hostTest') return Promise.resolve({ ok: true, text: '✓ Connected · Ubuntu 24.04' });
@@ -108,8 +108,15 @@ function mockScript(cfg: Cfg): string {
 // Chrome over CDP
 
 const port = 9400 + Math.floor(Math.random() * 400)
+const chromeCandidates = [
+  process.env.CHROME,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+].filter((p): p is string => Boolean(p))
+const chromeBin = chromeCandidates.find((p) => existsSync(p)) ?? 'google-chrome'
 const chrome = spawn(
-  'google-chrome',
+  chromeBin,
   ['--headless=new', `--remote-debugging-port=${port}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--metrics-recording-only', '--no-pings', `--user-data-dir=${join(work, 'profile')}`, 'about:blank'],
   { stdio: 'ignore' }
 )
@@ -692,7 +699,7 @@ check(restoredState.cpu === liveBefore.cpu && restoredState.cross === 0, `leavin
 // 3b. Window switch 1h -> 6h, hovering 6h sparklines, detail devmon.hostHistory flow & Escape clearing hover state
 const fullHist5: Record<string, HistColumns> = {}
 for (const [i, h] of snaps[5].hosts.entries()) {
-  fullHist5[h.id] = h.metrics ? backfillColumns(h, i) : { t: [], cpu: [], mem: [], gpu: [], temp: [], net: [], rtt: [] }
+  fullHist5[h.id] = h.metrics ? backfillColumns(h, i) : { t: [], cpu: [], mem: [], gpu: [], net: [] }
 }
 await open({ locale: 'zh-CN', runtime: 'desktop', theme: 'dark', snap: snaps[5], fullHistory: fullHist5 }, 360, 900, 1)
 await click('.dm-top [data-act="drawer"]')

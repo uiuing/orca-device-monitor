@@ -65,7 +65,6 @@ export function backfillColumns(h: HostView, seed: number, maxPoints?: number): 
   const out: HistPoint[] = []
   const cpu = m?.cpu ?? 20
   const mem = m?.mem ? (m.mem.usedBytes / m.mem.totalBytes) * 100 : 40
-  const cpuT = m?.temps.find((t) => t.src === 'cpu')?.c ?? null
   for (let i = 720; i >= 0; i--) {
     const w = Math.sin((i + seed) / 14) * 8 + Math.cos((i * 7 + seed) / 23) * 5
     out.push({
@@ -73,8 +72,6 @@ export function backfillColumns(h: HostView, seed: number, maxPoints?: number): 
       cpu: h.status === 'full' ? Math.max(1, Math.min(100, cpu + w)) : null,
       mem: Math.max(1, Math.min(100, mem + w / 4)),
       gpu: m?.gpu && !m.gpu.paused && m.gpu.util != null ? Math.max(0, Math.min(100, m.gpu.util + w)) : null,
-      temp: cpuT != null ? cpuT + w / 3 : null,
-      rtt: m?.rttMs != null ? Math.max(1, Math.round(m.rttMs + w / 2)) : null,
       net: (m?.net?.rxBps ?? 40_000) * (1 + w / 20)
     })
   }

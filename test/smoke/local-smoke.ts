@@ -109,7 +109,7 @@ const report = {
   discovery: {
     hwmon: disco.hwmon.map((h) => `${h.dir.split('/').pop()}:${h.name}(${h.inputs.length})`),
     thermalZones: disco.thermalZones.map((z) => z.type),
-    powerSupplies: disco.powerSupplies.map((p) => p.split('/').pop()),
+    powerSupplies: disco.powerSupplies.map((p) => p.name),
     amdBusyFiles: disco.drmBusy.length,
     intelDrmRc6: disco.intelDrm.rc6.map((r) => r.key),
     intelDrmFreq: disco.intelDrm.freq.length,

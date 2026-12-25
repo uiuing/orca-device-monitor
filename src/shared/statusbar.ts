@@ -12,6 +12,7 @@ import {
   aliasOf,
   componentTemps,
   diskPct,
+  effectiveDiskPct,
   hostWorst,
   isDown,
   memPct,
@@ -187,7 +188,7 @@ export function summary(c: StatusContext, h: HostView): { text: string; sev: Sev
 
     const d = tightestDisk(h)
     const dp = d ? diskPct(d) : null
-    const diskUsageSev = sevOf(c.prefs, 'disk', dp)
+    const diskUsageSev = sevOf(c.prefs, 'disk', d ? effectiveDiskPct(d) : null)
     const diskTSev = tempSevOf('disk', ct.disk, c.prefs)
     if (d && (f.disk || diskUsageSev === 'crit' || diskTSev !== 'ok')) {
       const tail = diskTSev !== 'ok' && ct.disk != null ? ` (${tempStr(ct.disk, unit)})` : ''
@@ -311,7 +312,11 @@ export function tooltip(c: StatusContext, h: HostView): string {
     const d = tightestDisk(h)
     if (d) {
       const dp = diskPct(d)
-      add(`${L('磁盘', 'Disk')}: ${d.mount} ${Math.round(dp)}% (${L('剩余', 'free')} ${(d.availBytes / 1024 ** 3).toFixed(0)} GiB)`, sevOf(p, 'disk', dp) === 'ok' ? 4 : 10)
+      const purgeNote =
+        d.purgeableBytes && d.purgeableBytes >= 1024 ** 3
+          ? L(` +${(d.purgeableBytes / 1024 ** 3).toFixed(0)}G 可清除`, ` +${(d.purgeableBytes / 1024 ** 3).toFixed(0)}G purgeable`)
+          : ''
+      add(`${L('磁盘', 'Disk')}: ${d.mount} ${Math.round(dp)}% (${L('剩余', 'free')} ${(d.availBytes / 1024 ** 3).toFixed(0)} GiB${purgeNote})`, sevOf(p, 'disk', effectiveDiskPct(d)) === 'ok' ? 4 : 10)
     }
     if (m.gpu) {
       const g = m.gpu

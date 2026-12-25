@@ -1,6 +1,6 @@
 // Parsers for command output used on several platforms: nvidia-smi and ps / BusyBox top.
 
-import type { GpuInfo, ProcRow } from '../../shared/types.ts'
+import type { GpuDeviceInfo, GpuInfo, ProcRow } from '../../shared/types.ts'
 
 export const NVIDIA_QUERY =
   '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits'
@@ -10,13 +10,33 @@ const val = (s: string | undefined): number | null => {
   return s == null || /N\/A|Not Supported|\[/.test(s) || !Number.isFinite(n) ? null : n
 }
 
-/** First GPU from `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`. */
+const sumOrNull = (list: (number | null)[]): number | null => {
+  let has = false
+  let total = 0
+  for (const v of list) {
+    if (v != null) {
+      has = true
+      total += v
+    }
+  }
+  return has ? Math.round(total * 10) / 10 : null
+}
+
+const maxOrNull = (list: (number | null)[]): number | null => {
+  let best: number | null = null
+  for (const v of list) {
+    if (v != null && (best == null || v > best)) best = v
+  }
+  return best
+}
+
+/** Parses one or multiple GPUs from `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`. */
 export function parseNvidiaSmi(text: string): GpuInfo | null {
+  const devices: GpuDeviceInfo[] = []
   for (const line of text.split('\n')) {
     const f = line.split(',').map((s) => s.trim())
     if (f.length < 7 || !f[0]) continue
-    return {
-      kind: 'nvidia',
+    devices.push({
       name: f[0].replace(/^NVIDIA (GeForce )?/, ''),
       util: val(f[1]),
       vramUsedMiB: val(f[2]),
@@ -24,9 +44,34 @@ export function parseNvidiaSmi(text: string): GpuInfo | null {
       tempC: val(f[4]),
       powerW: val(f[5]),
       powerMaxW: val(f[6])
+    })
+  }
+  if (!devices.length) return null
+  if (devices.length === 1) {
+    const d = devices[0]
+    return {
+      kind: 'nvidia',
+      name: d.name,
+      util: d.util,
+      vramUsedMiB: d.vramUsedMiB,
+      vramTotalMiB: d.vramTotalMiB,
+      tempC: d.tempC,
+      powerW: d.powerW,
+      powerMaxW: d.powerMaxW
     }
   }
-  return null
+  const sameModel = devices.every((d) => d.name === devices[0].name)
+  return {
+    kind: 'nvidia',
+    name: sameModel ? `${devices.length}× ${devices[0].name}` : `${devices[0].name} (+${devices.length - 1})`,
+    util: maxOrNull(devices.map((d) => d.util)),
+    vramUsedMiB: sumOrNull(devices.map((d) => d.vramUsedMiB ?? null)),
+    vramTotalMiB: sumOrNull(devices.map((d) => d.vramTotalMiB ?? null)),
+    tempC: maxOrNull(devices.map((d) => d.tempC ?? null)),
+    powerW: sumOrNull(devices.map((d) => d.powerW ?? null)),
+    powerMaxW: sumOrNull(devices.map((d) => d.powerMaxW ?? null)),
+    gpus: devices
+  }
 }
 
 const baseName = (p: string) => p.replace(/^.*[/\\]/, '')

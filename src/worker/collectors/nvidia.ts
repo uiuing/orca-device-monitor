@@ -18,12 +18,13 @@ export class NvidiaGate {
   }
 
   /**
-   * @param _hybrid whether the machine has a battery (hybrid dGPU)
+   * @param hybrid whether the machine has a battery (switchable/hybrid dGPU)
    * @param allowed polling is allowed by the current power policy
    * @param once take one manual reading now
    */
-  async read(now: number, _hybrid: boolean, allowed: boolean, once: boolean): Promise<GpuInfo | null> {
-    const auto = allowed
+  async read(now: number, hybrid: boolean, allowed: boolean, once: boolean): Promise<GpuInfo | null> {
+    // Only pause automatic polling on hybrid laptops; desktops/servers always poll at the active cadence.
+    const auto = !hybrid || allowed
     let fresh: GpuInfo | null = null
     if (auto || once) {
       const r = await this.exec('nvidia-smi', NVIDIA_QUERY.split(' '), { timeoutMs: 2500 })

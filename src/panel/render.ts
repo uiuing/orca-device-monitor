@@ -10,6 +10,7 @@ import {
   cpuTemp,
   diskPct,
   diskTemp,
+  effectiveDiskPct,
   gpuTemp,
   hostMatches,
   hostOverrideOf,
@@ -288,7 +289,7 @@ export function noticeInner(): string {
 // Shared host badges, specs & inline SSH bind
 
 const isSshTransport = (h: HostView): boolean =>
-  h.caps.transport === 'ssh-controlmaster' || h.caps.transport === 'ssh-direct'
+  h.caps.transport === 'ssh-persistent' || h.caps.transport === 'ssh-controlmaster' || h.caps.transport === 'ssh-direct'
 
 function hostBadge(h: HostView, skipDown = false): string {
   if (h.status === 'offline') return skipDown ? '' : `<span class="tag crit">${L('离线', 'Offline')}</span>`
@@ -404,9 +405,11 @@ function batteryMetaText(b: NonNullable<HostView['metrics']>['battery']): string
       ? L('充电中', 'Charging')
       : b.state === 'full'
         ? L('已充满', 'Full')
-        : b.state === 'discharging'
-          ? `${L('放电', 'Discharging')}${b.minutesLeft ? ` · ${Math.floor(b.minutesLeft / 60)}h${String(b.minutesLeft % 60).padStart(2, '0')}m` : ''}${b.watts ? ` · ${f1(b.watts)}W` : ''}`
-          : L('电池', 'Battery')
+        : b.state === 'plugged'
+          ? L('已接电源', 'Plugged in')
+          : b.state === 'discharging'
+            ? `${L('放电', 'Discharging')}${b.minutesLeft ? ` · ${Math.floor(b.minutesLeft / 60)}h${String(b.minutesLeft % 60).padStart(2, '0')}m` : ''}${b.watts ? ` · ${f1(b.watts)}W` : ''}`
+            : L('电池', 'Battery')
   return b.lowPower ? `${state} · ${L('低电量模式', 'Low Power')}` : state
 }
 
@@ -508,10 +511,11 @@ function overviewCard(h: HostView): string {
     const d = tightestDisk(h)
     if (S.prefs.metrics.disk && d) {
       const dp = diskPct(d)
-      const dSev = sevOf(S.prefs, 'disk', dp)
+      const dSev = sevOf(S.prefs, 'disk', effectiveDiskPct(d))
+      const dTempVal = d.tempC ?? (m.disks.length === 1 ? dt : null) ?? dt
       const dTempHtml =
-        dt != null
-          ? ` · <span class="sev-${tempSevOf('disk', dt, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(dt)}`)}">${T(dt)}</span>`
+        dTempVal != null
+          ? ` · <span class="sev-${tempSevOf('disk', dTempVal, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(dTempVal)}`)}">${T(dTempVal)}</span>`
           : ''
       const freeStr = capStr(d.availBytes, true)
       statics.push(`<div class="dm-cap-row" data-k="disk">
@@ -606,7 +610,7 @@ export function overviewListInner(): string {
           const gt = gpuTemp(h)
           s += compactCell(pct(m.cpu), sevOf(S.prefs, 'cpu', m.cpu))
           s += compactCell(pct(mp), sevOf(S.prefs, 'memory', mp))
-          if (showDisk) s += dp != null ? compactCell(`${Math.round(dp)}%`, sevOf(S.prefs, 'disk', dp)) : compactCell('—', 'ok', true)
+          if (showDisk) s += dp != null ? compactCell(`${Math.round(dp)}%`, sevOf(S.prefs, 'disk', effectiveDiskPct(d!))) : compactCell('—', 'ok', true)
           s += ct != null ? compactCell(T(ct), tempSevOf('cpu', ct, S.prefs), false, `CPU ${T(ct)}`) : compactCell('—', 'ok', true)
           const gpuTitle = gt != null ? `GPU ${pct(m.gpu?.util)} · GPU ${T(gt)}` : ''
           s += m.gpu ? (m.gpu.paused ? compactCell(L('停', 'off'), 'ok', true) : compactCell(pct(m.gpu.util), 'ok', false, gpuTitle)) : compactCell('—', 'ok', true)
@@ -768,16 +772,21 @@ export function detailStaticInner(h: HostView): string {
   if (S.prefs.metrics.disk && v.disks.length) {
     v.disks.forEach((d, idx) => {
       const dp = diskPct(d)
-      const dSev = sevOf(S.prefs, 'disk', dp)
+      const dSev = sevOf(S.prefs, 'disk', effectiveDiskPct(d))
       const freeStr = capStr(d.availBytes, true)
+      const purgeNote =
+        d.purgeableBytes && d.purgeableBytes >= 1024 ** 3
+          ? ` (+${capStr(d.purgeableBytes, true)} ${L('可清除', 'purgeable')})`
+          : ''
+      const perDiskTemp = d.tempC ?? (v.disks.length === 1 && idx === 0 ? dt : null)
       const dTempHtml =
-        idx === 0 && dt != null
-          ? ` · <span class="sev-${tempSevOf('disk', dt, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(dt)}`)}">${T(dt)}</span>`
+        perDiskTemp != null
+          ? ` · <span class="sev-${tempSevOf('disk', perDiskTemp, S.prefs)}" data-temp-src="disk" title="${esc(`${L('磁盘温度', 'Disk Temp')} ${T(perDiskTemp)}`)}">${T(perDiskTemp)}</span>`
           : ''
       rows.push(`<div class="dm-static-row" data-k="disk">
         <div class="dm-cap-top">
           <span class="dm-cap-lb">${ic('disk', 13)}<b class="num">${esc(d.mount)}</b> <span class="num sev-${dSev}">${Math.round(dp)}%</span></span>
-          <span class="dm-cap-meta num ellip">${diskUsageStr(d.usedBytes, d.sizeBytes)} · <span class="dm-free-full">${L(`剩 ${freeStr}`, `${freeStr} free`)}</span><span class="dm-free-short">${freeStr}</span>${dTempHtml}</span>
+          <span class="dm-cap-meta num ellip" title="${esc(`${diskUsageStr(d.usedBytes, d.sizeBytes)} · ${L('物理剩余', 'Physical free')} ${freeStr}${purgeNote}`)}">${diskUsageStr(d.usedBytes, d.sizeBytes)} · <span class="dm-free-full">${L(`剩 ${freeStr}`, `${freeStr} free`)}${esc(purgeNote)}</span><span class="dm-free-short">${freeStr}</span>${dTempHtml}</span>
         </div>
         ${capBar(dp, dSev)}
       </div>`)
@@ -857,9 +866,11 @@ export function diagInner(h: HostView): string {
     const shown = fold ? cs.slice(0, 16) : cs
     const rows: [string, number[], number][] = []
     const pc = h.info?.pCores
-    if (!fold && pc && h.info?.eCores && pc + h.info.eCores === shown.length) {
-      rows.push(['P', shown.slice(0, pc), 0])
-      rows.push(['E', shown.slice(pc), pc])
+    const ec = h.info?.eCores
+    if (!fold && pc && ec && pc + ec === shown.length) {
+      // Apple Silicon Darwin kernel numbers efficiency cores first (0..eCores-1), then performance cores.
+      rows.push(['E', shown.slice(0, ec), 0])
+      rows.push(['P', shown.slice(ec), ec])
     } else for (let i = 0; i < shown.length; i += 8) rows.push([String(i), shown.slice(i, i + 8), i])
     let s = `<div class="cores">${rows
       .map(
@@ -875,15 +886,20 @@ export function diagInner(h: HostView): string {
       s += `<div class="split" aria-hidden="true"><i style="width:${sp.user}%;background:var(--dm-tick-on)"></i><i style="width:${sp.sys}%;background:var(--dm-info)"></i>${io ? `<i style="width:${io}%;background:var(--dm-warn)"></i>` : ''}</div>`
       s += `<div class="legend-row"><span><i style="background:var(--dm-tick-on)"></i>user <span class="num">${f1(sp.user)}%</span></span><span><i style="background:var(--dm-info)"></i>sys <span class="num">${f1(sp.sys)}%</span></span>${io ? `<span><i style="background:var(--dm-warn)"></i>iowait <span class="num">${f1(io)}%</span></span>` : ''}<span>idle <span class="num">${f1(Math.max(0, 100 - (v.cpu ?? 0)))}%</span></span></div>`
     }
-    if (rows[0]?.[0] === 'P') s += `<div class="legend-row">${L('P 性能核 · E 能效核', 'P performance · E efficiency')}</div>`
+    if (rows[0]?.[0] === 'E') s += `<div class="legend-row">${L('E 能效核 · P 性能核', 'E efficiency · P performance')}</div>`
     return s
   }
   if (k === 'disk') {
     let s = v.disks
       .map((d) => {
         const u = diskPct(d)
-        const sev = sevOf(S.prefs, 'disk', u)
-        return `<div class="dm-diag-disk"><div class="dm-cap-top"><b class="num">${esc(d.mount)}</b><span class="dim ellip" style="flex:1">${esc(d.fs)} · ${esc(d.dev)}</span><span class="num sev-${sev}">${Math.round(u)}%</span></div>${capBar(u, sev)}<div class="dim num" style="font-size:10.5px;margin-top:3px">${diskUsageStr(d.usedBytes, d.sizeBytes)} · ${L('剩', 'free')} ${capStr(d.availBytes, true)}</div></div>`
+        const sev = sevOf(S.prefs, 'disk', effectiveDiskPct(d))
+        const purgeNote =
+          d.purgeableBytes && d.purgeableBytes >= 1024 ** 3
+            ? ` · +${capStr(d.purgeableBytes, true)} ${L('可清除', 'purgeable')}`
+            : ''
+        const tempNote = d.tempC != null ? ` · ${T(d.tempC)}` : ''
+        return `<div class="dm-diag-disk"><div class="dm-cap-top"><b class="num">${esc(d.mount)}</b><span class="dim ellip" style="flex:1">${esc(d.fs)} · ${esc(d.dev)}</span><span class="num sev-${sev}">${Math.round(u)}%</span></div>${capBar(u, sev)}<div class="dim num" style="font-size:10.5px;margin-top:3px">${diskUsageStr(d.usedBytes, d.sizeBytes)} · ${L('剩', 'free')} ${capStr(d.availBytes, true)}${esc(purgeNote)}${esc(tempNote)}</div></div>`
       })
       .join('')
     if (v.io) s += `<div class="kv" style="margin-top:6px"><div>${L('读', 'Read')}</div><div class="r num">${netStr(v.io.readBps)}</div><div></div><div>${L('写', 'Write')}</div><div class="r num">${netStr(v.io.writeBps)}</div><div></div></div>`
@@ -958,7 +974,7 @@ export function stateBlock(h: HostView): string {
   if (h.status === 'offline') {
     const seen = h.lastSeen ? ` · ${L('上次在线', 'last seen')} ${agoStr(L, now - h.lastSeen)}` : ''
     const retry = h.retryInSec != null ? L(`，${h.retryInSec}s 后自动重试`, `; next retry in ${h.retryInSec}s`) : ''
-    return `<div class="dm-state crit" role="alert"><h3>${statusDot(h)}${L('离线', 'Offline')}${esc(seen)}</h3><p>${L(`连续采集失败，按 10s → 30s → 60s 退避重试${retry}。`, `Sampling failed repeatedly; retrying with 10s → 30s → 60s backoff${retry}.`)}</p>${code}<div class="acts"><button class="mini-btn pri" type="button" data-act="retry" data-id="${esc(h.id)}">${L('重试连接', 'Retry now')}</button><button class="mini-btn" type="button" data-act="drawer">${L('检查配置', 'Check config')}</button></div></div>`
+    return `<div class="dm-state crit" role="alert"><h3>${statusDot(h)}${L('离线', 'Offline')}${esc(seen)}</h3><p>${L(`连续采集失败，按 10s → 30s → 60s → 180s → 300s 退避重试${retry}。`, `Sampling failed repeatedly; retrying with 10s → 30s → 60s → 180s → 300s backoff${retry}.`)}</p>${code}<div class="acts"><button class="mini-btn pri" type="button" data-act="retry" data-id="${esc(h.id)}">${L('重试连接', 'Retry now')}</button><button class="mini-btn" type="button" data-act="drawer">${L('检查配置', 'Check config')}</button></div></div>`
   }
   if (h.status === 'auth') {
     const toBasic = h.kind === 'paired' ? `<button class="mini-btn" type="button" data-act="to-basic" data-id="${esc(h.id)}">${L('暂用基础模式', 'Use basic mode')}</button>` : ''
@@ -1020,7 +1036,17 @@ export function hostsSorted(): HostView[] {
 const transportLabel = (h: HostView) => {
   const t = h.caps.transport
   if (h.metrics?.mem?.quota === 'cgroup') return L('容器配额', 'container limit')
-  return t === 'native-local' ? '' : t === 'orca-basic' ? L('基础模式', 'Basic') : t === 'ssh-direct' ? L('SSH 直连', 'SSH direct') : t === 'wsl-exec' ? 'WSL' : L('SSH 复用', 'SSH shared')
+  return t === 'native-local'
+    ? ''
+    : t === 'orca-basic'
+      ? L('基础模式', 'Basic')
+      : t === 'ssh-persistent'
+        ? L('SSH 常驻', 'SSH persistent')
+        : t === 'ssh-direct'
+          ? L('SSH 直连', 'SSH direct')
+          : t === 'wsl-exec'
+            ? 'WSL'
+            : L('SSH 复用', 'SSH shared')
 }
 
 function unboundSshCandidates(): string[] {

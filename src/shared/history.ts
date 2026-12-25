@@ -3,7 +3,7 @@
 import type { HistColumns, HistPoint } from './types.ts'
 
 export function emptyHistColumns(): HistColumns {
-  return { t: [], cpu: [], mem: [], gpu: [], temp: [], net: [], rtt: [] }
+  return { t: [], cpu: [], mem: [], gpu: [], net: [] }
 }
 
 /** Converts row-oriented history points into a compact columnar wire struct. */
@@ -13,20 +13,16 @@ export function pointsToColumns(pts: readonly HistPoint[]): HistColumns {
   const cpu = new Array<number | null>(n)
   const mem = new Array<number | null>(n)
   const gpu = new Array<number | null>(n)
-  const temp = new Array<number | null>(n)
   const net = new Array<number | null>(n)
-  const rtt = new Array<number | null>(n)
   for (let i = 0; i < n; i++) {
     const p = pts[i]
     t[i] = p.t
     cpu[i] = p.cpu
     mem[i] = p.mem
     gpu[i] = p.gpu
-    temp[i] = p.temp
     net[i] = p.net
-    rtt[i] = p.rtt
   }
-  return { t, cpu, mem, gpu, temp, net, rtt }
+  return { t, cpu, mem, gpu, net }
 }
 
 /** Decodes a columnar wire struct into row-oriented history points for panel rendering. */
@@ -40,9 +36,7 @@ export function columnsToPoints(cols: HistColumns | null | undefined): HistPoint
       cpu: cols.cpu?.[i] ?? null,
       mem: cols.mem?.[i] ?? null,
       gpu: cols.gpu?.[i] ?? null,
-      temp: cols.temp?.[i] ?? null,
-      net: cols.net?.[i] ?? null,
-      rtt: cols.rtt?.[i] ?? null
+      net: cols.net?.[i] ?? null
     }
   }
   return out

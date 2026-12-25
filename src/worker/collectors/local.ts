@@ -19,6 +19,10 @@ export interface SampleOptions {
   panelOpen: boolean
   /** Network rates are shown. */
   wantNetwork: boolean
+  /** Read temperature sensors this tick (false skips background Python/SMC probes when no UI consumes temps). Defaults to true. */
+  wantTemps?: boolean
+  /** Read all sensors including board/ACPI/IOHID details (when Sensors diagnostics view is open). Defaults to false. */
+  wantAllSensors?: boolean
 }
 
 export interface LocalSample {

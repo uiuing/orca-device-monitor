@@ -17,7 +17,7 @@ export interface HostCapabilities {
   os: OsName
   arch: 'arm64' | 'x64' | 'arm' | 'unknown'
   hostKind: HostKind
-  transport: 'native-local' | 'ssh-controlmaster' | 'ssh-direct' | 'wsl-exec' | 'orca-basic'
+  transport: 'native-local' | 'ssh-persistent' | 'ssh-controlmaster' | 'ssh-direct' | 'wsl-exec' | 'orca-basic'
   shellFlavor: 'posix-gnu' | 'busybox' | 'darwin-bsd' | 'win-native' | 'none'
   cgroupQuota: 'none' | 'v1' | 'v2'
   thermalSource: 'hwmon' | 'thermal-zone' | 'macos-probe' | 'macos-iohid' | 'nvidia' | 'none'
@@ -46,6 +46,8 @@ export interface TempReading {
   /** Sensor description for the diagnostics list, e.g. `coretemp Package id 0`. */
   label: string
   c: number
+  /** Backing block device name for disk sensors (e.g. `nvme0`), when known. */
+  dev?: string
 }
 
 export interface DiskInfo {
@@ -55,6 +57,20 @@ export interface DiskInfo {
   sizeBytes: number
   usedBytes: number
   availBytes: number
+  /** macOS APFS purgeable bytes (reclaimable by the OS for important usage), when known. */
+  purgeableBytes?: number | null
+  /** Drive temperature attributed to this specific physical disk, when known. */
+  tempC?: number | null
+}
+
+export interface GpuDeviceInfo {
+  name: string
+  util: number | null
+  vramUsedMiB?: number | null
+  vramTotalMiB?: number | null
+  powerW?: number | null
+  powerMaxW?: number | null
+  tempC?: number | null
 }
 
 export interface GpuInfo {
@@ -67,6 +83,8 @@ export interface GpuInfo {
   powerMaxW?: number | null
   freqMhz?: number | null
   tempC?: number | null
+  /** Per-device breakdown when multiple GPUs are present (e.g. multi-GPU NVIDIA servers). */
+  gpus?: GpuDeviceInfo[]
   /** Polling is paused to keep a hybrid dGPU asleep. */
   paused?: boolean
   /** Time of a manual one-shot reading taken while paused. */
@@ -75,7 +93,7 @@ export interface GpuInfo {
 
 export interface BatteryInfo {
   pct: number
-  state: 'charging' | 'discharging' | 'full' | 'unknown'
+  state: 'charging' | 'discharging' | 'full' | 'plugged' | 'unknown'
   minutesLeft: number | null
   watts: number | null
   lowPower: boolean
@@ -158,20 +176,16 @@ export interface HistPoint {
   cpu: number | null
   mem: number | null
   gpu: number | null
-  temp: number | null
-  rtt: number | null
   net: number | null
 }
 
-/** Compact columnar wire representation of per-host history (8 object nodes regardless of length). */
+/** Compact columnar wire representation of per-host history (6 object nodes regardless of length). */
 export interface HistColumns {
   t: number[]
   cpu: (number | null)[]
   mem: (number | null)[]
   gpu: (number | null)[]
-  temp: (number | null)[]
   net: (number | null)[]
-  rtt: (number | null)[]
 }
 
 export interface HostHistoryResponse {

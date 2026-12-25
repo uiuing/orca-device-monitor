@@ -54,11 +54,18 @@ export function diskPct(d: { sizeBytes: number; usedBytes: number }): number {
   return d.sizeBytes > 0 ? (d.usedBytes / d.sizeBytes) * 100 : 0
 }
 
+/** Effective disk usage percentage for alerts, deducting macOS APFS purgeable space when known. */
+export function effectiveDiskPct(d: { sizeBytes: number; usedBytes: number; purgeableBytes?: number | null }): number {
+  if (d.sizeBytes <= 0) return 0
+  const purgeable = d.purgeableBytes && d.purgeableBytes > 0 ? d.purgeableBytes : 0
+  return (Math.max(0, d.usedBytes - purgeable) / d.sizeBytes) * 100
+}
+
 /** The tightest real partition. */
 export function tightestDisk(h: HostView) {
   const ds = h.metrics?.disks ?? []
   let best = ds[0]
-  for (const d of ds) if (diskPct(d) > diskPct(best)) best = d
+  for (const d of ds) if (effectiveDiskPct(d) > effectiveDiskPct(best)) best = d
   return best ?? null
 }
 
@@ -195,7 +202,7 @@ export function hostSevs(prefs: Prefs, h: HostView): HostSevs {
   if (h.status === 'full') {
     out.cpu = sevOf(prefs, 'cpu', h.metrics.cpu)
     const d = tightestDisk(h)
-    out.disk = d ? sevOf(prefs, 'disk', diskPct(d)) : 'ok'
+    out.disk = d ? sevOf(prefs, 'disk', effectiveDiskPct(d)) : 'ok'
     out.temp = thermalSev(prefs, h)
   }
   return out
@@ -214,7 +221,7 @@ export function pressure(h: HostView): { v: number; k: PressureKey } | null {
   const cands: { v: number; k: PressureKey }[] = [
     { v: h.metrics.cpu ?? 0, k: 'cpu' },
     { v: mem ?? 0, k: 'mem' },
-    { v: d ? diskPct(d) : 0, k: 'disk' },
+    { v: d ? effectiveDiskPct(d) : 0, k: 'disk' },
     { v: thermalNorm(h), k: 'temp' }
   ]
   return cands.reduce((a, b) => (b.v > a.v ? b : a))

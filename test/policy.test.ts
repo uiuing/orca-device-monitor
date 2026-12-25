@@ -161,5 +161,5 @@ test('sleep detection and offline backoff', () => {
   assert.equal(isTimeJump(15, 38_000), true)
   assert.equal(isTimeJump(60, 140_000), false)
   assert.equal(isTimeJump(60, 160_000), true)
-  assert.deepEqual([1, 2, 3, 4, 5, 9].map(backoffSec), [10, 10, 10, 30, 60, 60])
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 9].map(backoffSec), [10, 10, 10, 30, 60, 180, 300, 300])
 })
