@@ -92,7 +92,7 @@ ${persistentDarwinTickCommand(opts)}
 })
 
 test('Linux without working awk, df -l, timeout or date %N keeps local disks, CPU, memory and cgroup v1', { skip: !posix }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'vitals-sh-'))
+  const root = mkdtempSync(join(tmpdir(), 'devmon-sh-'))
   try {
     for (const d of ['proc', 'sys/fs/cgroup/cpu,cpuacct', 'bin']) mkdirSync(join(root, d), { recursive: true })
     const put = (file: string, data: string) => writeFileSync(join(root, file), data + '\n', { mode: 0o700 })
@@ -181,7 +181,7 @@ test('PowerShell UTF-8 framing, empty battery, pending shutdown and localized pr
 })
 
 test('OpenSSH retries pwsh once and keeps UTF-8 on Windows when sh and powershell are unavailable', { skip: !posix }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'vitals-ssh-'))
+  const root = mkdtempSync(join(tmpdir(), 'devmon-ssh-'))
   const path = process.env.PATH
   const transport = new SshTransport('win-test', false)
   try {

@@ -719,12 +719,13 @@ async function act(name: string, el: HTMLElement): Promise<void> {
         const url = URL.createObjectURL(blob)
         const a = document.createElement('a')
         a.href = url
-        a.download = 'vitals-config.json'
+        const filename = 'device-monitor-config.json'
+        a.download = filename
         document.body.appendChild(a)
         a.click()
         a.remove()
         setTimeout(() => URL.revokeObjectURL(url), 1000)
-        S.ui.configMsg = { ok: true, t: L('已导出 vitals-config.json', 'Exported vitals-config.json') }
+        S.ui.configMsg = { ok: true, t: L(`已导出 ${filename}`, `Exported ${filename}`) }
       } catch {
         S.ui.configMsg = { ok: false, t: L('导出失败', 'Export failed') }
       }

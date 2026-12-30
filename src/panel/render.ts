@@ -253,7 +253,7 @@ export function topbar(): string {
   const left =
     view === 'detail'
       ? `<div class="dm-brand"><button class="dm-back-btn" type="button" data-act="back-overview">${ic('back', 14)}<span>${L('返回', 'Back')}</span></button></div>`
-      : `<div class="dm-brand"><span class="dm-brand-badge" aria-hidden="true">${ic('mark', 16)}</span><span class="t"><b class="ellip">Vitals</b>${visible().length >= 2 ? `<small class="ellip" id="dm-fleet">${fleetLine()}</small>` : ''}</span></div>`
+      : `<div class="dm-brand"><span class="dm-brand-badge" aria-hidden="true">${ic('mark', 16)}</span><span class="t"><b class="ellip">Device Monitor</b>${visible().length >= 2 ? `<small class="ellip" id="dm-fleet">${fleetLine()}</small>` : ''}</span></div>`
   return `<header class="dm-top ${view === 'detail' ? 'is-detail' : ''}"><div class="dm-top-in">
     ${left}
     ${liveBadge}

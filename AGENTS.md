@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Repository guide for `orca-device-monitor` (Orca plugin `Vitals`, `id: device-monitor`, `v0.1.4`).
+Repository guide for `orca-device-monitor` (Orca plugin `Device Monitor`, `id: device-monitor`, `v0.1.5`).
 
 ## Layout
 
-- `orca-plugin.json`: Orca plugin manifest v2 (`trusted-worker`, display name `Vitals`, `dist/panel.html` HTML panel with `whenHidden: "close"`, minimal 6 capabilities, 2 top-level settings, 1 right-aligned status bar item `devmon-summary`, plus `icon`, `cover`, and `screenshots` assets).
+- `orca-plugin.json`: Orca plugin manifest v2 (`trusted-worker`, display name `Device Monitor`, `dist/panel.html` HTML panel with `whenHidden: "close"`, minimal 6 capabilities, 2 top-level settings, 1 right-aligned status bar item `devmon-summary`, plus `icon`, `cover`, and `screenshots` assets).
 - `assets/`: Static PNG plugin page assets (`icon.png`, `cover.png`, `shot-1-overview-light.png` through `shot-4-themes-settings.png`).
 - `src/shared/`: Pure TypeScript modules shared by worker and panel (`types.ts`, `prefs.ts`, `i18n.ts`, `format.ts`, `health.ts`, `statusbar.ts`). No Node-only APIs here so `scripts/build-panel.mjs` can bundle them into `dist/panel.html`.
 - `src/worker/`: Trusted-worker entry (`index.ts`), polling/scheduling engine (`engine.ts`), 6-hour history ring buffer (`ring.ts`), read-only `node:sqlite` Orca profile focus reader (`orca-focus.ts`), Orca CLI & read-only `~/.ssh/config` discovery (`orca-cli.ts`), power policy (`policy.ts`), alert debouncing (`alerts.ts`), persistent `ssh -T` session pool (`ssh-pool.ts`), SSH transport (`remote.ts`), local & remote collectors (`collectors/`, including `macos-helper.ts` and `ps-helper.ts`), and OS parsers (`parsers/`).

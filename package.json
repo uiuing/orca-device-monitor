@@ -1,8 +1,8 @@
 {
   "name": "orca-device-monitor",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
-  "description": "Orca plugin: a low-power cockpit for the machines your agents run on — CPU, memory, temperature, disk, GPU, battery and network in the sidebar and status bar.",
+  "description": "Device and system monitor for Orca. See live CPU, memory, GPU, temperature, disk, battery and network metrics for your computer, SSH hosts, WSL distributions and paired servers.",
   "license": "MIT",
   "author": "uiuing",
   "homepage": "https://github.com/uiuing/orca-device-monitor#readme",

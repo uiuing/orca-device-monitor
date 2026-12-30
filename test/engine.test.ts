@@ -212,7 +212,7 @@ async function world(
     logs: []
   } as unknown as World
   const deps: Deps = {
-    version: '0.1.4',
+    version: '0.1.5',
     now: () => clock.t,
     setTimer: clock.set,
     clearTimer: clock.clear,
@@ -571,7 +571,7 @@ test('discovery: this machine, SSH hosts of workspaces and paired servers in bas
   assert.equal(gpu.status, 'basic')
   assert.equal(gpu.metrics?.cpu, null, 'basic mode has no CPU number')
   assert.equal(s.hosts[0].agents.length, 1, 'agents of the active local workspace')
-  assert.equal(s.version, '0.1.4')
+  assert.equal(s.version, '0.1.5')
   assert.equal(s.repository, 'https://github.com/uiuing/orca-device-monitor')
   await w.engine.stop()
   assert.equal(w.clock.timers.size, 0, 'stop clears every timer')
@@ -675,7 +675,7 @@ test('Live 5s: returns to Standard 15s 2 minutes after the panel closes, with a 
   assert.equal(w.engine.prefs.power.profile, 'smart')
   assert.equal(w.engine.notice?.reason, 'panelClosed')
   assert.equal(w.notes.length, 1)
-  assert.equal(w.notes[0].title, 'Vitals')
+  assert.equal(w.notes[0].title, 'Device Monitor')
   assert.match(w.notes[0].body, /实时 5s 已自动回落到标准 15s|Live 5s reverted to Standard 15s/)
   assert.equal(w.settings.get('powerProfile'), 'smart')
   assert.equal((w.storage.get('devmon.prefs.v6') as { power: { profile: string } }).power.profile, 'smart')
@@ -1367,7 +1367,7 @@ test('remote SSH RTT deducts remote script execution time (exect/execms/execup),
   }
 
   const engine = new Engine({
-    version: '0.1.4',
+    version: '0.1.5',
     now: () => clock.t,
     setTimer: clock.set,
     clearTimer: clock.clear,

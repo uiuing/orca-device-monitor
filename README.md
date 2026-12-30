@@ -1,10 +1,10 @@
 English | [简体中文](README.zh-CN.md)
 
-# Vitals for Orca
+# Device Monitor for Orca
 
-A low-power, zero-dependency device monitoring plugin for [Orca](https://github.com/stablyai/orca) (`id: device-monitor`, `v0.1.4`). Vitals tracks live **CPU, memory, GPU, hardware-attributed °C temperatures, disk capacity, battery, and network** across this machine and every paired Orca server, WSL distribution, and SSH host your agents run on — right inside Orca's sidebar and status bar.
+Device Monitor is a low-power system monitor for [Orca](https://github.com/stablyai/orca) with no runtime dependencies (`id: device-monitor`, `v0.1.5`). Track **CPU, memory, GPU, temperature, disk space, battery and network activity** in the sidebar and status bar across your computer, SSH hosts, WSL distributions and paired Orca servers.
 
-![Vitals for Orca](assets/cover.png)
+![Device Monitor for Orca](assets/cover.png)
 
 ## Installation
 
@@ -28,25 +28,25 @@ https://github.com/uiuing/orca-device-monitor
 
 ### Overview (Light)
 
-![Light overview of GPU Node, Mac Studio and Ubuntu Server with trend lines, temperatures, disk capacity and SSH latency.](assets/shot-1-overview-light.png)
+![Device Monitor in light mode showing GPU Node, Mac Studio and Ubuntu Server with trends, temperatures, disk capacity and SSH latency.](assets/shot-1-overview-light.png)
 
 *Compare local and remote workloads at a glance with elevated cards, 6-hour sparklines, hardware temperatures, single-line disk capacity bars, and SSH latency badges.*
 
 ### Overview & Status Bar (Dark)
 
-![Dark overview of three devices with a close-up of the Orca status bar showing GPU Node at 46% CPU and 62% memory.](assets/shot-2-overview-dark.png)
+![Device Monitor in dark mode with three devices and a status bar showing GPU Node at 46% CPU and 62% memory.](assets/shot-2-overview-dark.png)
 
 *Keep CPU and memory in sight from Orca's right-aligned status bar as it automatically follows your active device.*
 
 ### Device Detail & On-Demand Diagnostics
 
-![Ubuntu Server resource history, load, swap and disk usage next to the Processes table sorted by CPU, with Disk, Cores and Sensors controls.](assets/shot-3-detail-diagnostics.png)
+![Device Monitor showing Ubuntu Server resource history, load, swap and disk usage alongside processes sorted by CPU.](assets/shot-3-detail-diagnostics.png)
 
 *Drill into any device for 6-hour resource history, active Orca agents, and single-open diagnostics (`Processes` with inline SVG process emblems, `Disk`, `Cores`, and `Sensors`).*
 
 ### Native Themes & Settings
 
-![Mac Studio metrics in Default Light, Default Dark, Tokyo Night and Solarized next to the status bar settings and GPU Node preview.](assets/shot-4-themes-settings.png)
+![Device Monitor showing Mac Studio metrics in four Orca themes and a preview of the status bar settings for GPU Node.](assets/shot-4-themes-settings.png)
 
 *Every surface adapts automatically to Orca's active theme (Default Light, Default Dark, Tokyo Night, Solarized, and custom themes), with a 3-section Settings drawer and live status bar preview.*
 
@@ -62,17 +62,17 @@ https://github.com/uiuing/orca-device-monitor
   - Follows `window.orca.locale` automatically (`en-US` and `zh-CN`) with no manual language toggle.
 - **Calm by Default (`devmon.prefs.v6`) & Right-Aligned Status Bar**
   - **Quiet default (`alerts.enabled: false`)**: online hosts keep a calm, neutral right-aligned status bar (`Host: CPU X% · Mem Y%`) and neutral temperature pills while preserving `offline` and `SSH auth failed` connection alerts.
-  - **Opt-in threshold alerts**: enabling threshold alerts in Settings restores automatic warning/critical highlights (orange/red), attention-priority grouping, and automatic thermal/disk escalation in the status bar under Orca's `≤64`-char UTF-16 budget (with a `≤256`-char single-line tooltip). Device names show up to 16 characters and shorten automatically when the text would exceed that budget. Clicking the status bar item toggles the Vitals panel.
+  - **Opt-in threshold alerts**: enabling threshold alerts in Settings restores automatic warning/critical highlights (orange/red), attention-priority grouping, and automatic thermal/disk escalation in the status bar under Orca's `≤64`-char UTF-16 budget (with a `≤256`-char single-line tooltip). Device names show up to 16 characters and shorten automatically when the text would exceed that budget. Clicking the status bar item toggles the Device Monitor panel.
   - **Clean preference migration**: persists under `devmon.prefs.v6`, migrating seamlessly from `devmon.prefs.v5` (preserving existing preferences with `alerts.enabled: false`) and from `v4` / `v3` / `v2` / `v1` (preserving host customizations and temperature unit).
 - **Hardware-Attributed True °C Temperatures & Multi-Vendor GPU**
   - Every temperature reading is attributed to `'cpu' | 'gpu' | 'disk' | 'battery' | 'other'` with per-component warning/critical thresholds: CPU/GPU `[80, 92]°C`, Disk/NVMe `[60, 70]°C`, Battery `[40, 45]°C`. Never fabricates text thermal labels when no real numeric sensor exists.
-  - **Zero-install native macOS AppleSMC + IOHID**: prefers passwordless CLI probes (`smctemp` / `macmon` / `osx-cpu-temp`) when installed, falling back to an on-demand persistent `IOKit.framework` helper (`python3` ctypes with 60 s idle exit, plus JXA fallback) that dynamically enumerates AppleSMC `#KEY` sensors (CPU, GPU, NAND/SSD, battery) and IOHID die sensors. When Apple Silicon power-gates the GPU at 0% idle, Vitals honestly shows a subtle muted `Idle` badge instead of faking stale temperatures or flickering.
+  - **Zero-install native macOS AppleSMC + IOHID**: prefers passwordless CLI probes (`smctemp` / `macmon` / `osx-cpu-temp`) when installed, falling back to an on-demand persistent `IOKit.framework` helper (`python3` ctypes with 60 s idle exit, plus JXA fallback) that dynamically enumerates AppleSMC `#KEY` sensors (CPU, GPU, NAND/SSD, battery) and IOHID die sensors. When Apple Silicon powers down an idle GPU, Device Monitor shows a muted `Idle` badge in place of the unavailable temperature.
   - **Linux `acpitz` denoising & container cgroups**: attributes `coretemp`, `k10temp`, `zenpower`, and `cpu_thermal` to CPU, `nvme` (`Composite`, mapped per block device) and `drivetemp` to Disk, and `BAT*` to Battery; skips slow `acpitz`/`iwlwifi` when dedicated CPU sensors exist and reads live container cgroup v1/v2 CPU and memory quotas every tick.
   - **GPU telemetry**: supports Apple Silicon (`IOAccelerator`), Linux Intel DRM (`i915` / `xe`), multi-GPU NVIDIA (`nvidia-smi` with per-GPU Detail breakdown and automatic battery dGPU sleep protection), and AMD DRM (`gpu_busy_percent`).
 - **Official Orca Focus Tracking, Discovery & On-Demand Diagnostics**
   - **Read-only SQLite focus tracking**: `src/worker/orca-focus.ts` reads `$ORCA_USER_DATA_PATH/profiles/*/profile-state.db` (and platform default Orca data paths) strictly read-only via Node's built-in `node:sqlite` with WAL-aware mtime caching (`0` queries when unchanged), prioritizing `workspaceSession.activeWorkspaceExecutionHostId` > `ui.workspaceHostScope` > local `workspace.readContext` > active agent host > `'local'`.
   - **Paired servers & SSH upgrade**: discovers paired Orca servers via the Orca CLI (online immediately in Basic Mode via `orca diagnostics memory --json`) with inline one-click `~/.ssh/config` binding for full telemetry — without auto-adding unbound `~/.ssh/config` aliases to the default overview.
-  - **Persistent SSH sampling** loads the Linux or macOS probes once per session. On macOS, Vitals uses `zsh/datetime` when available to measure remote execution without launching a timer process. Older Macs keep using POSIX `sh`, with `ps` and JXA available when Python is missing. Linux can collect local disks without `awk` or `df -l`. Windows uses UTF-8 for PowerShell output and limits local disk checks to the system drive if fixed-drive discovery fails.
+  - **Persistent SSH sampling** loads the Linux or macOS probes once per session. On macOS, Device Monitor uses `zsh/datetime` when available to measure remote execution without launching a timer process. Older Macs keep using POSIX `sh`, with `ps` and JXA available when Python is missing. Linux can collect local disks without `awk` or `df -l`. Windows uses UTF-8 for PowerShell output and limits local disk checks to the system drive if fixed-drive discovery fails.
   - **Low-power scheduling & persistent SSH pool**: **Standard 15s** (default), **Eco 60s**, and **Live 5s** (auto-reverts to Standard after 5 minutes, on battery unplug, or 2 minutes after panel close), with true zero-idle pause when both panel and status bar are inactive, a pooled persistent `ssh -T` session layer (with ControlMaster fallback and remote Windows OpenSSH PowerShell support), priority-queued concurrency cap (`≤4`), incremental per-host Overview DOM patching, JSON config export/import with cross-machine host rebinding, and sleep/wake recovery.
   - **On-demand Detail diagnostics**: four single-open host chips (`Processes` with inline 16×16 SVG process emblems, `Disk`, `Cores`, `Sensors`) collect only while expanded and stop immediately on collapse or return to Overview. The Agents section lists only active (`working` / `waiting` / `blocked`) agents and is omitted when none are active.
 
@@ -81,9 +81,9 @@ https://github.com/uiuing/orca-device-monitor
 - **Local-only & self-contained**: `dist/panel.html` bundles all HTML, CSS, SVG icons, and JS into a single file with zero external network requests, zero CDN assets, zero telemetry, and zero runtime npm dependencies. Works identically in Orca Desktop and Orca Web (`srcdoc` iframe).
 - **Minimal 6 capabilities declared in `orca-plugin.json`**:
 
-| Capability | Why Vitals Needs It |
+| Capability | Why Device Monitor Needs It |
 | --- | --- |
-| `storage:own` | Persists plugin preferences (`devmon.prefs.v6`) and confirmed locale (`devmon.locale.v1`) in Vitals' isolated plugin storage. |
+| `storage:own` | Persists plugin preferences (`devmon.prefs.v6`) and confirmed locale (`devmon.locale.v1`) in isolated plugin storage. |
 | `settings:own` | Syncs the two top-level Orca Settings entries (`powerProfile` and `statusBarEnabled`). |
 | `workspace:read` | Lists workspaces and reads the active workspace context to map hosts and track focus. |
 | `workspace:write` | Opens the corresponding Orca workspace (`workspace.open`) when you click an active agent or workspace link in Detail view. |

@@ -1,4 +1,4 @@
-/* Vitals panel styles — refined elevated-card cockpit with full light, dark and custom theme
+/* Device Monitor panel styles — refined elevated-card cockpit with full light, dark and custom theme
    adaptation. Every surface is derived from Orca's allowlisted --orca-* tokens via color-mix(). */
 
 /* No display rule may override the hidden attribute. */
@@ -126,6 +126,9 @@ html.light {
 .dm-brand .t { min-width: 0; display: flex; flex-direction: column; line-height: 1.18; }
 .dm-brand .t b { font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; color: var(--dm-fg); }
 .dm-brand .t small { font-size: 10.5px; color: var(--dm-dim); margin-top: 1px; }
+@container dm (max-width: 359px) {
+  .dm-top-in:has(.dm-live) .dm-brand-badge { display: none; }
+}
 
 .dm-back-btn {
   display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 9px 0 4px;

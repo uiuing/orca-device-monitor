@@ -1,10 +1,10 @@
 [English](README.md) | 简体中文
 
-# Vitals for Orca
+# Device Monitor for Orca
 
-面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.4`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
+面向 [Orca](https://github.com/stablyai/orca) 的低功耗、零运行时依赖设备监控插件（`id: device-monitor`，`v0.1.5`）。在 Orca 右侧栏与底部状态栏中，实时查看本机及每一台已配对 Orca 服务器、WSL 发行版与 SSH 远程主机的 **CPU、内存、GPU、硬件归因真温 °C、磁盘容量、电池与网络**。
 
-![Vitals for Orca](assets/cover.png)
+![Device Monitor for Orca](assets/cover.png)
 
 ## 安装方式
 
@@ -28,25 +28,25 @@ https://github.com/uiuing/orca-device-monitor
 
 ### 设备总览（浅色主题）
 
-![Light overview of GPU Node, Mac Studio and Ubuntu Server with trend lines, temperatures, disk capacity and SSH latency.](assets/shot-1-overview-light.png)
+![Device Monitor in light mode showing GPU Node, Mac Studio and Ubuntu Server with trends, temperatures, disk capacity and SSH latency.](assets/shot-1-overview-light.png)
 
 *通过轻浮卡片、6 小时渐变趋势曲线、硬件归因温度、单行横向磁盘容量条与 SSH 延迟徽章，一眼对比本机与远程主机负载。*
 
 ### 设备总览与状态栏联动（深色主题）
 
-![Dark overview of three devices with a close-up of the Orca status bar showing GPU Node at 46% CPU and 62% memory.](assets/shot-2-overview-dark.png)
+![Device Monitor in dark mode with three devices and a status bar showing GPU Node at 46% CPU and 62% memory.](assets/shot-2-overview-dark.png)
 
 *右对齐单状态栏项自动跟随当前焦点设备，实时保持 CPU 与内存可见。*
 
 ### 设备详情与按需诊断
 
-![Ubuntu Server resource history, load, swap and disk usage next to the Processes table sorted by CPU, with Disk, Cores and Sensors controls.](assets/shot-3-detail-diagnostics.png)
+![Device Monitor showing Ubuntu Server resource history, load, swap and disk usage alongside processes sorted by CPU.](assets/shot-3-detail-diagnostics.png)
 
 *点击任意设备进入详情页，查看 6 小时资源历史、活跃 Orca Agent，以及按需展开的单项诊断（带内置 SVG 进程图标的 `Processes`、`Disk`、`Cores`、`Sensors`）。*
 
 ### 多主题原生适配与设置抽屉
 
-![Mac Studio metrics in Default Light, Default Dark, Tokyo Night and Solarized next to the status bar settings and GPU Node preview.](assets/shot-4-themes-settings.png)
+![Device Monitor showing Mac Studio metrics in four Orca themes and a preview of the status bar settings for GPU Node.](assets/shot-4-themes-settings.png)
 
 *界面自动适配默认浅色、默认深色、Tokyo Night、Solarized 等任意 Orca 主题，并在三段式设置抽屉中提供状态栏字段实时预览。*
 
@@ -62,7 +62,7 @@ https://github.com/uiuing/orca-device-monitor
   - 自动跟随 `window.orca.locale`（`zh-CN` / `en-US`），无需手动切换语言。
 - **默认静默告警（`devmon.prefs.v6`）与右对齐单状态栏项**
   - **默认冷静中性（`alerts.enabled: false`）**：在线主机默认在状态栏（`主机名: CPU X% · 内存 Y%`）与面板温度胶囊中保持冷静中性样式，同时始终保留「离线」与「SSH 鉴权失败」连接故障提示。
-  - **按需开启阈值告警**：在设置抽屉打开阈值告警后，即恢复橙/红异常高亮、异常优先分组，以及状态栏内温度/磁盘异常自动保底展示（严格控制在 Orca `≤64` UTF-16 字符预算与 `≤256` 字符单行提示内）。设备名最多显示 16 个字符，整条文本超出预算时自动收短。点击状态栏项可一键展开或收起 Vitals 侧栏。
+  - **按需开启阈值告警**：在设置抽屉打开阈值告警后，即恢复橙/红异常高亮、异常优先分组，以及状态栏内温度/磁盘异常自动保底展示（严格控制在 Orca `≤64` UTF-16 字符预算与 `≤256` 字符单行提示内）。设备名最多显示 16 个字符，整条文本超出预算时自动收短。点击状态栏项可一键展开或收起 Device Monitor 侧栏。
   - **平滑配置迁移**：偏好持久化在 `devmon.prefs.v6`，支持从 `devmon.prefs.v5`（保留原有设置并将 `alerts.enabled` 初始化为 `false`）及 `v4` / `v3` / `v2` / `v1`（保留自定义主机配置与温标单位）无损迁移。
 - **硬件归因真温 °C 与多厂商 GPU 监控**
   - 所有温度读数严格归因到 `'cpu' | 'gpu' | 'disk' | 'battery' | 'other'`，并按部件分别设定告警/严重阈值：CPU / GPU `[80, 92]°C`、磁盘 / NVMe `[60, 70]°C`、电池 `[40, 45]°C`；无真实数字传感器时不伪造文字热感档位。

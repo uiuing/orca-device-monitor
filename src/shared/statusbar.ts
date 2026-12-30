@@ -1,5 +1,5 @@
 // The status bar: single right-aligned item (`devmon-summary`) showing the tracked device's
-// key vitals, icon, tone and single-line tooltip.
+// key metrics, icon, tone and single-line tooltip.
 //
 // Orca limits: text ≤ 64 and tooltip ≤ 256 UTF-16 code units, a fixed icon set and five tones.
 // CPU temperature sits right beside CPU when a real sensor exists (never printing text thermal

@@ -303,8 +303,11 @@ export interface HostIdentityHint {
   sshHost?: string
 }
 
+// Keep the original schema ID so old and new versions can import each other's settings.
+export const PREFS_FILE_SCHEMA = 'vitals.prefs.v1'
+
 export interface ExportedPrefsEnvelope {
-  schema: 'vitals.prefs.v1'
+  schema: typeof PREFS_FILE_SCHEMA
   exportedAt: string
   prefs: Prefs
   hostHints: Record<string, HostIdentityHint>
@@ -332,7 +335,7 @@ export function exportPrefsJson(prefs: Prefs, hosts: readonly HostIdentityLike[]
     if (hint.name || hint.hostname || hint.sshHost) hostHints[h.id] = hint
   }
   const envelope: ExportedPrefsEnvelope = {
-    schema: 'vitals.prefs.v1',
+    schema: PREFS_FILE_SCHEMA,
     exportedAt: new Date(now).toISOString(),
     prefs: normalizePrefs(prefs),
     hostHints
@@ -347,7 +350,7 @@ export type ImportPrefsResult =
 const PREF_TOP_KEYS = ['power', 'alerts', 'view', 'metrics', 'statusBar', 'hosts', 'display'] as const
 
 /**
- * Parses and normalizes an exported Vitals JSON config (supports both `vitals.prefs.v1`
+ * Parses and normalizes a Device Monitor configuration (supports both versioned
  * envelopes and raw prefs JSON). Rebinds cross-machine host IDs (`overrides`, `order`,
  * `pinnedIds`, `hiddenIds`, `statusBar.pinnedHostId`) using secondary hostname / SSH alias keys.
  */
@@ -368,7 +371,7 @@ export function importPrefsJson(rawJson: string, currentHosts: readonly HostIden
 
   let rawPrefs: unknown
   let rawHints: Obj = {}
-  if (parsed.schema === 'vitals.prefs.v1') {
+  if (parsed.schema === PREFS_FILE_SCHEMA) {
     if (!isObj(parsed.prefs)) return { ok: false, error: 'invalid_format' }
     rawPrefs = parsed.prefs
     if (isObj(parsed.hostHints)) rawHints = parsed.hostHints

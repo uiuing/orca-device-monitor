@@ -4,9 +4,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vitals</title>
+<title>Device Monitor</title>
 <style>
-/* Vitals panel styles — refined elevated-card cockpit with full light, dark and custom theme
+/* Device Monitor panel styles — refined elevated-card cockpit with full light, dark and custom theme
    adaptation. Every surface is derived from Orca's allowlisted --orca-* tokens via color-mix(). */
 
 /* No display rule may override the hidden attribute. */
@@ -134,6 +134,9 @@ html.light {
 .dm-brand .t { min-width: 0; display: flex; flex-direction: column; line-height: 1.18; }
 .dm-brand .t b { font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; color: var(--dm-fg); }
 .dm-brand .t small { font-size: 10.5px; color: var(--dm-dim); margin-top: 1px; }
+@container dm (max-width: 359px) {
+  .dm-top-in:has(.dm-live) .dm-brand-badge { display: none; }
+}
 
 .dm-back-btn {
   display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 9px 0 4px;
@@ -757,7 +760,7 @@ var defs = {
 // Panel constants. The version placeholder is replaced from orca-plugin.json at build time; the
 // worker's snapshot carries the same value and takes over once it arrives.
 
-const BUILD_VERSION = '0.1.4'
+const BUILD_VERSION = '0.1.5'
 const REPO_URL = 'https://github.com/uiuing/orca-device-monitor'
 const REPO_TEXT = 'github.com/uiuing/orca-device-monitor'
 const HISTORY_WINDOW_MS = 21_600_000
@@ -1556,12 +1559,13 @@ async function act(name        , el             )                {
         const url = URL.createObjectURL(blob)
         const a = document.createElement('a')
         a.href = url
-        a.download = 'vitals-config.json'
+        const filename = 'device-monitor-config.json'
+        a.download = filename
         document.body.appendChild(a)
         a.click()
         a.remove()
         setTimeout(() => URL.revokeObjectURL(url), 1000)
-        S.ui.configMsg = { ok: true, t: L('已导出 vitals-config.json', 'Exported vitals-config.json') }
+        S.ui.configMsg = { ok: true, t: L(`已导出 ${filename}`, `Exported ${filename}`) }
       } catch {
         S.ui.configMsg = { ok: false, t: L('导出失败', 'Export failed') }
       }
@@ -2105,7 +2109,7 @@ function topbar()         {
   const left =
     view === 'detail'
       ? `<div class="dm-brand"><button class="dm-back-btn" type="button" data-act="back-overview">${ic('back', 14)}<span>${L('返回', 'Back')}</span></button></div>`
-      : `<div class="dm-brand"><span class="dm-brand-badge" aria-hidden="true">${ic('mark', 16)}</span><span class="t"><b class="ellip">Vitals</b>${visible().length >= 2 ? `<small class="ellip" id="dm-fleet">${fleetLine()}</small>` : ''}</span></div>`
+      : `<div class="dm-brand"><span class="dm-brand-badge" aria-hidden="true">${ic('mark', 16)}</span><span class="t"><b class="ellip">Device Monitor</b>${visible().length >= 2 ? `<small class="ellip" id="dm-fleet">${fleetLine()}</small>` : ''}</span></div>`
   return `<header class="dm-top ${view === 'detail' ? 'is-detail' : ''}"><div class="dm-top-in">
     ${left}
     ${liveBadge}
@@ -3182,7 +3186,7 @@ const { normalizePrefs } = __req("src/shared/prefs.ts");
 
 const S        = {
   ready: false,
-  version: '0.1.4',
+  version: '0.1.5',
   repository: 'https://github.com/uiuing/orca-device-monitor',
   locale: 'en-US',
   localeConfirmed: false,
@@ -4288,6 +4292,9 @@ function setPath(prefs       , path        , value         )        {
   return normalizePrefs(copy)
 }
 
+// Keep the original schema ID so old and new versions can import each other's settings.
+const PREFS_FILE_SCHEMA = 'vitals.prefs.v1'
+
 const MAX_IMPORT_BYTES = 512 * 1024
 
 /** Serializes preferences plus lightweight host identity hints for cross-machine rebinding. */
@@ -4303,7 +4310,7 @@ function exportPrefsJson(prefs       , hosts                             , now =
     if (hint.name || hint.hostname || hint.sshHost) hostHints[h.id] = hint
   }
   const envelope                        = {
-    schema: 'vitals.prefs.v1',
+    schema: PREFS_FILE_SCHEMA,
     exportedAt: new Date(now).toISOString(),
     prefs: normalizePrefs(prefs),
     hostHints
@@ -4314,7 +4321,7 @@ function exportPrefsJson(prefs       , hosts                             , now =
 const PREF_TOP_KEYS = ['power', 'alerts', 'view', 'metrics', 'statusBar', 'hosts', 'display']
 
 /**
- * Parses and normalizes an exported Vitals JSON config (supports both `vitals.prefs.v1`
+ * Parses and normalizes a Device Monitor configuration (supports both versioned
  * envelopes and raw prefs JSON). Rebinds cross-machine host IDs (`overrides`, `order`,
  * `pinnedIds`, `hiddenIds`, `statusBar.pinnedHostId`) using secondary hostname / SSH alias keys.
  */
@@ -4335,7 +4342,7 @@ function importPrefsJson(rawJson        , currentHosts                          
 
   let rawPrefs
   let rawHints      = {}
-  if (parsed.schema === 'vitals.prefs.v1') {
+  if (parsed.schema === PREFS_FILE_SCHEMA) {
     if (!isObj(parsed.prefs)) return { ok: false, error: 'invalid_format' }
     rawPrefs = parsed.prefs
     if (isObj(parsed.hostHints)) rawHints = parsed.hostHints
@@ -4428,12 +4435,13 @@ exports.migratePrefsToV6 = migratePrefsToV6;
 exports.customHostId = customHostId;
 exports.getPath = getPath;
 exports.setPath = setPath;
+exports.PREFS_FILE_SCHEMA = PREFS_FILE_SCHEMA;
 exports.exportPrefsJson = exportPrefsJson;
 exports.importPrefsJson = importPrefsJson;
 },
 "src/shared/statusbar.ts": function (exports, __req) {
 // The status bar: single right-aligned item (`devmon-summary`) showing the tracked device's
-// key vitals, icon, tone and single-line tooltip.
+// key metrics, icon, tone and single-line tooltip.
 //
 // Orca limits: text ≤ 64 and tooltip ≤ 256 UTF-16 code units, a fixed icon set and five tones.
 // CPU temperature sits right beside CPU when a real sensor exists (never printing text thermal

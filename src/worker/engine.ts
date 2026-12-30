@@ -1189,7 +1189,7 @@ export class Engine {
           v.status === 'auth'
             ? L(`${name} SSH 鉴权失败，已停止重试。`, `${name}: SSH authentication failed; retries stopped.`)
             : L(`${name} 已离线。`, `${name} went offline.`)
-        void this.deps.notify('Vitals', body).catch(() => undefined)
+        void this.deps.notify('Device Monitor', body).catch(() => undefined)
       }
     }
     this.dirty.add(v.id)
@@ -1213,7 +1213,7 @@ export class Engine {
     if (sevs.disk === 'crit') reasons.push(L('磁盘空间不足', 'Disk critically full'))
     if (sevs.temp === 'crit') reasons.push(L('温度过高', 'Critical temperature'))
     const detail = reasons.length ? reasons.join(' · ') : L('资源达到临界告警', 'Critical resource alert')
-    void this.deps.notify('Vitals', `${this.aliasOf(v)}: ${detail}`).catch(() => undefined)
+    void this.deps.notify('Device Monitor', `${this.aliasOf(v)}: ${detail}`).catch(() => undefined)
   }
 
   private recordSample(h: HostState): void {
@@ -1299,7 +1299,7 @@ export class Engine {
         : why === 'timeout'
           ? L(`已满 ${REALTIME_AUTO_REVERT_MIN} 分钟`, `${REALTIME_AUTO_REVERT_MIN} min elapsed`)
           : L('面板已关闭 2 分钟', 'panel closed for 2 min')
-    void this.deps.notify('Vitals', L(`实时 5s 已自动回落到标准 15s：${reason}。`, `Live 5s reverted to Standard 15s: ${reason}.`)).catch(() => undefined)
+    void this.deps.notify('Device Monitor', L(`实时 5s 已自动回落到标准 15s：${reason}。`, `Live 5s reverted to Standard 15s: ${reason}.`)).catch(() => undefined)
     this.afterChange(true)
   }
 

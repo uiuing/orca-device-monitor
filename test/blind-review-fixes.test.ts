@@ -20,14 +20,14 @@ import {
 } from '../src/worker/collectors/remote-script.ts'
 import { isWindowsShellError, RemoteCollector, SshTransport, type Transport } from '../src/worker/remote.ts'
 import { SshSessionPool } from '../src/worker/ssh-pool.ts'
-import { importPrefsJson, normalizePrefs } from '../src/shared/prefs.ts'
+import { importPrefsJson, normalizePrefs, PREFS_FILE_SCHEMA } from '../src/shared/prefs.ts'
 import { isMacSystemVolume, MACOS_IOHID_PY } from '../src/worker/parsers/darwin.ts'
 import { Engine, type Deps } from '../src/worker/engine.ts'
 import type { LocalCollector, LocalSample } from '../src/worker/collectors/local.ts'
 import type { ExecResult } from '../src/worker/exec.ts'
 
 test('[P0-1] persistent Linux awk ENVIRON handles multiline + backslashes in strict POSIX/BSD awk and no-awk fallback emits temps', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'vitals-p01-'))
+  const dir = mkdtempSync(join(tmpdir(), 'devmon-p01-'))
   try {
     const f1 = join(dir, 'temp1_input')
     const f2 = join(dir, 'temp2_input')
@@ -254,7 +254,7 @@ test('[P1-3] Remote Windows PowerShell quotes nvidia-smi args and resumes GPU cl
 
 test('[P1-4] Prefs import & normalization reject prototype pollution keys, non-strings, and overlong custom IDs', () => {
   const malicious = JSON.stringify({
-    schema: 'vitals.prefs.v1',
+    schema: PREFS_FILE_SCHEMA,
     prefs: {
       hosts: {
         overrides: {
@@ -338,7 +338,7 @@ test('[P2-1, P2-2, P2-6] Deferred refreshOrca when UI inactive, unsigned macOS C
     async close() {}
   }
   const deps: Deps = {
-    version: '0.1.4',
+    version: '0.1.5',
     now: () => 1000,
     setTimer: (fn) => {
       const id = ++tid

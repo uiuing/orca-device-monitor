@@ -29,23 +29,31 @@ function files(dir: string, out: string[] = []): string[] {
   return out
 }
 
-test('manifest: Vitals branding, panel, two settings, one right-aligned status bar item, minimal capabilities', () => {
+test('manifest: Device Monitor branding, panel, two settings, one right-aligned status bar item, minimal capabilities', () => {
   assert.equal(manifest.id, 'device-monitor')
-  assert.equal(manifest.name, 'Vitals')
-  assert.equal(manifest.version, '0.1.4')
+  assert.equal(manifest.name, 'Device Monitor')
+  assert.equal(manifest.version, '0.1.5')
+  const fields = [manifest.name.toLowerCase(), manifest.description.toLowerCase()]
+  for (const query of ['device monitor', 'system monitor', 'monitor', 'cpu', 'gpu', 'temperature', 'ssh', 'wsl']) {
+    assert.ok(fields.some((field) => field.includes(query)), `missing search phrase: ${query}`)
+  }
   assert.equal(JSON.parse(read('package.json')).version, manifest.version)
   const lock = JSON.parse(read('package-lock.json'))
   assert.equal(lock.version, manifest.version)
   assert.equal(lock.packages[''].version, manifest.version)
   const [p] = manifest.contributes.panels
-  assert.deepEqual([p.title, p.ui, p.whenHidden, p.entry], ['Vitals', 'html', 'close', 'dist/panel.html'])
-  assert.ok(manifest.contributes.commands.every((c: { title: string }) => c.title.startsWith('Vitals: ')))
+  assert.equal(p.id, 'device-monitor')
+  assert.deepEqual([p.title, p.ui, p.whenHidden, p.entry], ['Device Monitor', 'html', 'close', 'dist/panel.html'])
+  assert.deepEqual(manifest.contributes.commands, [
+    { id: 'devmon.statusBarClick', title: 'Device Monitor: Status bar action' },
+    { id: 'devmon.refresh', title: 'Device Monitor: Refresh all devices' }
+  ])
   assert.deepEqual(manifest.contributes.settings.map((s: { key: string }) => s.key), ['powerProfile', 'statusBarEnabled'])
   const items = manifest.contributes.statusBarItems
   assert.equal(items.length, 1)
   assert.equal(items[0].id, 'devmon-summary')
-  assert.equal(items[0].text, 'Vitals')
-  assert.equal(items[0].tooltip, 'Vitals')
+  assert.equal(items[0].text, 'Device Monitor')
+  assert.equal(items[0].tooltip, 'Device Monitor')
   assert.equal(items[0].alignment, 'right')
   assert.equal(items[0].command, 'devmon.statusBarClick')
   const caps = manifest.capabilities.map((c: { kind: string }) => c.kind).sort()

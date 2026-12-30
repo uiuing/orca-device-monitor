@@ -245,7 +245,9 @@ const PROBE = `(() => {
   const diskBars = qa('.dm-cap-row[data-k="disk"] .dm-bar').length;
   const tickSvgs = qa('.vt .sc svg, .cms .m > svg').length;
   const mergedTrace = qa('.dm-trace').length;
-  const brandTitle = (q('.dm-brand b') || {}).textContent || '';
+  const brand = q('.dm-brand b');
+  const brandTitle = brand?.textContent || '';
+  const brandFits = !!brand && brand.clientWidth > 0 && brand.scrollWidth <= brand.clientWidth && brand.clientHeight >= parseFloat(getComputedStyle(brand).fontSize);
   const parseRgb = (s) => {
     const m1 = /rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/.exec(s || '');
     if (m1) return [+m1[1], +m1[2], +m1[3]];
@@ -277,6 +279,7 @@ const PROBE = `(() => {
   return {
     isOverview: !!q('#dm-ov'),
     brandTitle,
+    brandFits,
     canvasBg,
     cardBg,
     tileBg,
@@ -311,6 +314,7 @@ const PROBE = `(() => {
 interface Probe {
   isOverview: boolean
   brandTitle: string
+  brandFits: boolean
   canvasBg: string
   cardBg: string
   tileBg: string
@@ -373,7 +377,8 @@ for (const locale of ['zh-CN', 'en-US']) {
         const tag = `${locale}/${width}/${theme}/${n}`
         combos++
         check(p.isOverview, `${tag}: default home is All-Devices Overview`)
-        check(p.brandTitle === 'Vitals', `${tag}: topbar brand title is Vitals (${p.brandTitle})`)
+        check(p.brandTitle === 'Device Monitor', `${tag}: topbar brand title is Device Monitor (${p.brandTitle})`)
+        check(p.brandFits, `${tag}: full brand title fits the top bar`)
         check(p.cardBg !== p.canvasBg && p.tileBg !== p.cardBg, `${tag}: surface elevation distinct (canvas=${p.canvasBg}, card=${p.cardBg}, tile=${p.tileBg})`)
         check(p.fgCardContrast >= 6.5 && p.dimCardContrast >= 3.0, `${tag}: theme contrast passes (fg=${p.fgCardContrast}, dim=${p.dimCardContrast})`)
         check(p.dupGradIds === 0 && p.sparkWinOverlays === 0, `${tag}: unique SVG gradient IDs and zero sparkline window overlays (dup=${p.dupGradIds}, ov=${p.sparkWinOverlays})`)
@@ -384,7 +389,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         check(p.lang === locale, `${tag}: lang follows orca.locale (${p.lang})`)
         check(p.keyframes === 0 && p.infinite === 0 && p.pcs === 0 && p.animations === 0, `${tag}: zero keyframes / infinite / prefers-color-scheme / animations`)
         check(p.footH === 27, `${tag}: footer is 27px (${p.footH})`)
-        check(p.footText.includes('v0.1.4') && p.star, `${tag}: footer shows v0.1.4 and star`)
+        check(p.footText.includes('v0.1.5') && p.star, `${tag}: footer shows v0.1.5 and star`)
         check(!p.banned.length, `${tag}: banned wording ${p.banned.join(',')}`)
         check(p.sparks >= 2, `${tag}: dynamic tiles render sparklines`)
         check(p.yAxisClutter === 0, `${tag}: zero Y-axis numeric clutter inside sparklines`)
@@ -401,6 +406,15 @@ for (const locale of ['zh-CN', 'en-US']) {
   }
 }
 report.matrix = combos
+
+const liveSnap = structuredClone(snaps[5])
+liveSnap.prefs.power.profile = 'realtime'
+for (const locale of ['zh-CN', 'en-US']) {
+  await open({ locale, runtime: 'desktop', theme: 'dark', snap: liveSnap }, 320)
+  const p = await evaluate<Probe>(PROBE)
+  check(await evaluate("!!document.querySelector('#dm-live-badge')"), `${locale}/320: live control is present`)
+  check(p.brandFits && !p.overflowX, `${locale}/320: full brand title fits with the live control`)
+}
 
 const SAMPLE_PROCS = [
   { pid: 101, name: 'python', cpu: 143.0, rssMiB: 676, cmd: 'python3 train.py --epochs 20' },
@@ -987,7 +1001,7 @@ await evaluate(`window.__setLocale('zh-CN'); window.__emitHost('theme', { colorS
 await sleep(120)
 check((await evaluate<string>(`document.documentElement.lang`)) === 'zh-CN', 'delayed theme event updates locale to zh-CN')
 const zhText = await evaluate<string>(`document.querySelector('#dm').innerText`)
-check(zhText.includes('Vitals') && zhText.includes('台设备'), 're-renders Vitals with zh-CN strings')
+check(zhText.includes('Device Monitor') && zhText.includes('台设备'), 're-renders Device Monitor with zh-CN strings')
 
 await open({ locale: 'zh-CN', runtime: 'desktop', theme: 'light', snap: snaps[5] }, 360)
 const readThemeSnap = () =>
